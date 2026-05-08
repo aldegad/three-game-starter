@@ -124,6 +124,7 @@ function createInitialState(config) {
     player: { x: 0, z: 0 },
     nearestId: null,
     dialogueOpen: false,
+    dialogueTargetId: null,
     lastInteraction: null,
     input: { keys: [] },
     audio: {
@@ -787,6 +788,8 @@ function buildCharacters(runtime) {
     sprite.position.set(Math.cos(angle) * 4.2, 1.05, Math.sin(angle) * 2.8);
     sprite.scale.set(1.25, 1.25, 1);
     scene.add(sprite);
+    const startsWalking = index === 2;
+    const now = performance.now();
     const actor = {
       id: character.id,
       name: character.name || character.id,
@@ -798,6 +801,15 @@ function buildCharacters(runtime) {
       frameIndex: 0,
       frameTick: 0,
       facingX: 1,
+      baseX: sprite.position.x,
+      baseZ: sprite.position.z,
+      baseY: sprite.position.y,
+      behavior: startsWalking ? "run" : "idle",
+      behaviorUntil: startsWalking ? now + 1800 : 0,
+      nextBehaviorAt: startsWalking ? now + 2200 : now + 600 + index * 160,
+      talkUntil: 0,
+      targetX: startsWalking ? sprite.position.x + 0.9 : sprite.position.x,
+      targetZ: startsWalking ? sprite.position.z - 0.35 : sprite.position.z,
       wanderPhase: index * 0.53
     };
     runtime.actors.set(character.id, actor);
@@ -872,10 +884,10 @@ function makeBillboardTexture(src, label, spriteInfo) {
 }
 
 function drawFrameContained(ctx, image, frame, spriteInfo, boundsCache, flipX = false) {
-  const boundsKey = frame.stateName;
+  const boundsKey = "__absolute_cell__";
   let bounds = boundsCache.get(boundsKey);
   if (!bounds) {
-    bounds = detectStateLocalAlphaBounds(frame, spriteInfo, image) || insetLocalBounds(frame);
+    bounds = insetLocalBounds(frame);
     boundsCache.set(boundsKey, bounds);
   }
   drawImageContained(ctx, image, 14, 8, 164, 172, {
@@ -1012,9 +1024,10 @@ function bindInput(runtime) {
 }
 
 function tick(runtime) {
+  const nowMs = performance.now();
   const dt = Math.min(runtime.clock.getDelta(), 0.05);
   updatePlayer(runtime, dt);
-  updateActors(runtime, dt);
+  updateActors(runtime, dt, nowMs);
   updateNearest(runtime);
   updateCampfireSound(runtime);
   runtime.renderer.render(runtime.scene, runtime.camera);
@@ -1046,16 +1059,11 @@ function updatePlayer(runtime, dt) {
   runtime.state.player.z = actor.sprite.position.z;
 }
 
-function updateActors(runtime, dt) {
-  const time = performance.now() / 1000;
+function updateActors(runtime, dt, nowMs) {
+  const time = nowMs / 1000;
   for (const actor of runtime.actors.values()) {
-    if (actor.id !== "sukuma" && actor.id === "tookdaki") {
-      const previousX = actor.sprite.position.x;
-      actor.sprite.position.x += Math.sin(time + actor.wanderPhase) * dt * 0.55;
-      actor.sprite.position.z += Math.cos(time * 0.8 + actor.wanderPhase) * dt * 0.36;
-      const deltaX = actor.sprite.position.x - previousX;
-      if (Math.abs(deltaX) > 0.002) actor.facingX = deltaX < 0 ? -1 : 1;
-      actor.state = "run";
+    if (actor.id !== "sukuma") {
+      updateNpcBehavior(actor, dt, nowMs, time);
     }
     actor.frameTick += 1;
     const maxFrame = actor.state === "run" ? 6 : 4;
@@ -1063,6 +1071,88 @@ function updateActors(runtime, dt) {
     actor.billboard?.draw?.(actor.state, performance.now(), actor.facingX < 0);
     runtime.state.sprites[actor.id] = actorDebug(actor);
   }
+}
+
+function updateNpcBehavior(actor, dt, nowMs, time) {
+  if (actor.talkUntil && nowMs < actor.talkUntil) {
+    actor.state = "talk";
+    actor.sprite.position.y = actor.baseY;
+    return;
+  }
+  if (actor.talkUntil && nowMs >= actor.talkUntil) {
+    actor.talkUntil = 0;
+    actor.behavior = "idle";
+    actor.behaviorUntil = nowMs + 700;
+    actor.nextBehaviorAt = nowMs + 900 + seededUnit(actor.id, 7) * 900;
+  }
+  if (nowMs >= actor.nextBehaviorAt || nowMs >= actor.behaviorUntil) {
+    chooseNpcBehavior(actor, nowMs);
+  }
+
+  if (actor.behavior === "run") {
+    const previousX = actor.sprite.position.x;
+    const dx = actor.targetX - actor.sprite.position.x;
+    const dz = actor.targetZ - actor.sprite.position.z;
+    const distance = Math.hypot(dx, dz);
+    if (distance < 0.04) {
+      actor.behaviorUntil = 0;
+      actor.state = "idle";
+    } else {
+      const speed = 0.75;
+      actor.sprite.position.x += (dx / distance) * speed * dt;
+      actor.sprite.position.z += (dz / distance) * speed * dt;
+      const deltaX = actor.sprite.position.x - previousX;
+      if (Math.abs(deltaX) > 0.002) actor.facingX = deltaX < 0 ? -1 : 1;
+      actor.state = "run";
+    }
+    actor.sprite.position.y = actor.baseY;
+    return;
+  }
+
+  if (actor.behavior === "jump") {
+    actor.state = "jump";
+    actor.sprite.position.y = actor.baseY + Math.abs(Math.sin(time * 7 + actor.wanderPhase)) * 0.28;
+    return;
+  }
+
+  if (actor.behavior === "talk") {
+    actor.state = "talk";
+    actor.sprite.position.y = actor.baseY;
+    return;
+  }
+
+  actor.state = "idle";
+  actor.sprite.position.y = actor.baseY;
+}
+
+function chooseNpcBehavior(actor, nowMs) {
+  const seed = seededUnit(actor.id, Math.floor(nowMs / 1000));
+  if (seed > 0.72) {
+    actor.behavior = "run";
+    actor.targetX = actor.baseX + (seededUnit(actor.id, Math.floor(nowMs / 1300) + 11) - 0.5) * 1.8;
+    actor.targetZ = actor.baseZ + (seededUnit(actor.id, Math.floor(nowMs / 1500) + 17) - 0.5) * 1.2;
+    actor.behaviorUntil = nowMs + 1800;
+  } else if (seed > 0.5) {
+    actor.behavior = "jump";
+    actor.behaviorUntil = nowMs + 900;
+  } else if (seed > 0.38) {
+    actor.behavior = "talk";
+    actor.behaviorUntil = nowMs + 1200;
+  } else {
+    actor.behavior = "idle";
+    actor.behaviorUntil = nowMs + 1500;
+  }
+  actor.nextBehaviorAt = actor.behaviorUntil + 400 + seededUnit(actor.id, Math.floor(nowMs / 777) + 23) * 1200;
+}
+
+function seededUnit(id, salt) {
+  let hash = 2166136261;
+  const text = `${id}:${salt}`;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return ((hash >>> 0) % 10000) / 10000;
 }
 
 function updateNearest(runtime) {
@@ -1091,9 +1181,14 @@ function interact(runtime) {
   if (!nearest) return;
   const [name, text] = resolveDialogue(runtime, nearest);
   runtime.state.dialogueOpen = true;
+  runtime.state.dialogueTargetId = nearest.id;
   runtime.state.lastInteraction = nearest.id;
   const actor = runtime.actors.get(nearest.id);
-  if (actor) actor.state = "talk";
+  if (actor) {
+    actor.state = "talk";
+    actor.behavior = "talk";
+    actor.talkUntil = performance.now() + 2800;
+  }
   playInteractionVoice(runtime, nearest.id);
   const box = runtime.root.querySelector(".tgs-dialogue");
   if (box) {
@@ -1105,6 +1200,14 @@ function interact(runtime) {
 
 function closeDialogue(runtime) {
   runtime.state.dialogueOpen = false;
+  runtime.state.dialogueTargetId = null;
+  for (const actor of runtime.actors.values()) {
+    if (actor.state === "talk") {
+      actor.talkUntil = 0;
+      actor.behavior = "idle";
+      actor.behaviorUntil = 0;
+    }
+  }
   const box = runtime.root.querySelector(".tgs-dialogue");
   if (box) box.hidden = true;
 }
@@ -1124,6 +1227,8 @@ function actorDebug(actor) {
     frameTick: actor.frameTick,
     facingX: actor.facingX,
     flipX: actor.facingX < 0,
+    behavior: actor.behavior,
+    talkUntil: actor.talkUntil,
     x: actor.sprite.position.x,
     z: actor.sprite.position.z,
     degradedStatic: !actor.animated,

@@ -9,6 +9,7 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, rec
 
 try {
   await page.goto(url, { waitUntil: "networkidle" });
+  if ((await page.title()) !== "쿠마파이어") throw new Error(`browser title mismatch: ${await page.title()}`);
   await page.screenshot({ path: "docs/qa/boot.png", fullPage: true });
   await page.click("[data-phase='boot']");
   await page.waitForSelector("[data-phase='title']");
@@ -29,6 +30,9 @@ try {
   const facingLeft = await page.evaluate(() => window.__THREE_GAME_STARTER_DEBUG__.sprites?.sukuma?.facingX);
   await page.keyboard.press("f");
   await page.waitForTimeout(250);
+  const interactionTarget = await page.evaluate(() => window.__THREE_GAME_STARTER_DEBUG__.lastInteraction);
+  await page.waitForTimeout(3100);
+  const postTalkState = await page.evaluate((id) => window.__THREE_GAME_STARTER_DEBUG__.sprites?.[id]?.state, interactionTarget);
   await page.screenshot({ path: "docs/qa/game-after-f.png", fullPage: true });
   const debug = await page.evaluate(() => window.__THREE_GAME_STARTER_DEBUG__);
   if (!debug || debug.phase !== "game") throw new Error("game debug state missing");
@@ -49,6 +53,7 @@ try {
     throw new Error("Japanese title voiceover was not played");
   }
   if (!debug.audio?.interactionVoicePlayed) throw new Error("F interaction voice was not played");
+  if (postTalkState === "talk") throw new Error(`interaction target did not leave talk state: ${interactionTarget}`);
   if (!String(debug.audio?.lastInteractionVoiceSrc || "").includes("/assets/generated/voices/interactions/")) {
     throw new Error("F interaction voice did not use generated interaction mp3");
   }

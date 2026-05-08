@@ -17,6 +17,8 @@ export {
 } from "./sprite-runtime.js";
 
 const DEFAULT_DEBUG_KEY = "__THREE_GAME_STARTER_DEBUG__";
+const SPRITE_CELL_INSET_PX = 3;
+const GENERATED_PROP_IDS = new Set(["tree", "house", "grass", "flower", "boat", "dock", "log", "campfire"]);
 
 export const DEFAULT_CHARACTER_IDS = [
   "sukuma",
@@ -442,20 +444,37 @@ function setupThree(runtime) {
 
 function buildWorld(runtime) {
   const { config, scene } = runtime;
-  const land = new THREE.Mesh(
-    new THREE.BoxGeometry(13, 0.35, 9),
-    new THREE.MeshStandardMaterial({ color: config.colors.land, roughness: 0.78 })
-  );
-  land.position.y = -0.2;
-  scene.add(land);
-  const waterMaterial = new THREE.MeshStandardMaterial({ color: config.colors.water, roughness: 0.62 });
-  for (const z of [-6.2, 6.2]) {
-    const water = new THREE.Mesh(new THREE.BoxGeometry(15, 0.12, 2.2), waterMaterial);
-    water.position.set(0, -0.28, z);
-    scene.add(water);
-  }
+  buildCubeTileMap(scene, config);
   addPrimitiveProps(runtime);
   loadGeneratedProps(runtime);
+}
+
+function buildCubeTileMap(scene, config) {
+  const landMaterial = new THREE.MeshStandardMaterial({ color: config.colors.land, roughness: 0.78 });
+  const waterMaterial = new THREE.MeshStandardMaterial({ color: config.colors.water, roughness: 0.62 });
+  const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.14 });
+  const tileGeometry = new THREE.BoxGeometry(1, 1, 1);
+  const edgeGeometry = new THREE.EdgesGeometry(tileGeometry);
+
+  for (let x = -6; x <= 6; x += 1) {
+    for (let z = -4; z <= 4; z += 1) {
+      addTile(scene, tileGeometry, edgeGeometry, landMaterial, edgeMaterial, x, z, 0);
+    }
+  }
+  for (let x = -7; x <= 7; x += 1) {
+    for (const z of [-6, -5, 5, 6]) {
+      addTile(scene, tileGeometry, edgeGeometry, waterMaterial, edgeMaterial, x, z, -0.16);
+    }
+  }
+}
+
+function addTile(scene, geometry, edgeGeometry, material, edgeMaterial, x, z, topY) {
+  const tile = new THREE.Mesh(geometry, material);
+  tile.position.set(x, topY - 0.5, z);
+  scene.add(tile);
+  const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
+  edges.position.copy(tile.position);
+  scene.add(edges);
 }
 
 function addPrimitiveProps(runtime) {
@@ -465,7 +484,7 @@ function addPrimitiveProps(runtime) {
     ["house", -4.0, 1.5],
     ["boat", 4.6, -4.9],
     ["dock", 1.8, -4.2],
-    ["log", -1.2, -3.0],
+    ["campfire", 0, 0],
     ["flower", -5.4, 3.0],
     ["grass", 1.6, 2.2]
   ];
@@ -491,11 +510,13 @@ function loadGeneratedProps(runtime) {
       (gltf) => {
         const mesh = gltf.scene;
         const placement = propPlacement(asset.assetName);
-        mesh.position.set(placement.x, 0.08, placement.z);
-        mesh.scale.setScalar(placement.scale);
         mesh.traverse((child) => {
-          if (child.isMesh) child.castShadow = child.receiveShadow = true;
+          if (child.isMesh) {
+            child.castShadow = child.receiveShadow = true;
+            tintGeneratedPropMaterial(child, asset.assetName);
+          }
         });
+        normalizeGeneratedProp(mesh, placement);
         const primitive = runtime.primitiveProps.get(asset.assetName);
         if (primitive) {
           runtime.scene.remove(primitive);
@@ -535,19 +556,20 @@ function collectPropAssets(manifests) {
       });
     }
   }
-  return assets.filter((asset) => asset.assetName && asset.model);
+  return assets.filter((asset) => asset.assetName && asset.model && GENERATED_PROP_IDS.has(asset.assetName));
 }
 
 function propPlacement(id) {
   return {
-    tree: { x: -4.7, z: -2.6, scale: 0.75 },
-    house: { x: -4.0, z: 1.5, scale: 0.7 },
-    boat: { x: 4.6, z: -4.9, scale: 0.75 },
-    dock: { x: 1.8, z: -4.2, scale: 0.8 },
-    log: { x: -1.2, z: -3.0, scale: 0.85 },
-    flower: { x: -5.4, z: 3.0, scale: 0.7 },
-    grass: { x: 1.6, z: 2.2, scale: 0.7 }
-  }[id] || { x: 0, z: 0, scale: 0.75 };
+    tree: { x: -4.7, z: -2.6, y: 0, height: 1.85, footprint: 1.45 },
+    house: { x: -4.0, z: 1.5, y: 0, height: 1.75, footprint: 1.9 },
+    boat: { x: 4.6, z: -5.0, y: -0.08, height: 0.7, footprint: 1.65, rotationY: -0.25 },
+    dock: { x: 2.2, z: -4.4, y: 0, height: 0.45, footprint: 1.8, rotationY: Math.PI / 2 },
+    log: { x: -1.2, z: -3.0, y: 0, height: 0.45, footprint: 1.1 },
+    flower: { x: -5.4, z: 3.0, y: 0, height: 0.55, footprint: 0.55 },
+    grass: { x: 1.6, z: 2.2, y: 0, height: 0.36, footprint: 0.5 },
+    campfire: { x: 0, z: 0, y: 0, height: 0.9 }
+  }[id] || { x: 0, z: 0, y: 0, height: 0.8 };
 }
 
 function makePropMesh(id) {
@@ -565,6 +587,25 @@ function makePropMesh(id) {
     roof.position.y = 1.35;
     roof.rotation.y = Math.PI / 4;
     group.add(body, roof);
+  } else if (id === "campfire") {
+    const baseMaterial = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.85 });
+    for (let i = 0; i < 4; i += 1) {
+      const log = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.14, 0.18), baseMaterial);
+      log.position.y = 0.12;
+      log.rotation.y = (Math.PI / 4) * i;
+      group.add(log);
+    }
+    const flame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.32, 0.82, 5),
+      new THREE.MeshStandardMaterial({ color: 0xff7a1a, emissive: 0xff5a00, emissiveIntensity: 0.7 })
+    );
+    flame.position.y = 0.58;
+    const core = new THREE.Mesh(
+      new THREE.ConeGeometry(0.18, 0.52, 5),
+      new THREE.MeshStandardMaterial({ color: 0xfff1a8, emissive: 0xffc857, emissiveIntensity: 0.9 })
+    );
+    core.position.y = 0.52;
+    group.add(flame, core);
   } else {
     const color = id === "boat" || id === "dock" || id === "log" ? 0xa86735 : id === "flower" ? 0xffd166 : 0x4ade80;
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.28, 0.42), new THREE.MeshStandardMaterial({ color }));
@@ -572,6 +613,45 @@ function makePropMesh(id) {
     group.add(mesh);
   }
   return group;
+}
+
+function normalizeGeneratedProp(mesh, placement) {
+  mesh.rotation.y = placement.rotationY || 0;
+  const box = new THREE.Box3().setFromObject(mesh);
+  const size = box.getSize(new THREE.Vector3());
+  const height = size.y || 1;
+  const footprint = Math.max(size.x || 1, size.z || 1);
+  const heightScale = placement.height / height;
+  const footprintScale = placement.footprint ? placement.footprint / footprint : heightScale;
+  const scale = Math.min(heightScale, footprintScale);
+  mesh.scale.multiplyScalar(scale);
+  const scaledBox = new THREE.Box3().setFromObject(mesh);
+  mesh.position.set(
+    placement.x - (scaledBox.min.x + scaledBox.max.x) / 2,
+    placement.y - scaledBox.min.y,
+    placement.z - (scaledBox.min.z + scaledBox.max.z) / 2
+  );
+}
+
+function tintGeneratedPropMaterial(mesh, id) {
+  const color = {
+    tree: 0x48b86f,
+    house: 0xf2e4b8,
+    boat: 0xa86735,
+    dock: 0xb9854d,
+    log: 0x9a6538,
+    flower: 0xffd166,
+    grass: 0x57c879
+  }[id];
+  if (!color) return;
+  const apply = (material) => {
+    if (!material) return new THREE.MeshStandardMaterial({ color, roughness: 0.82 });
+    const next = material.clone ? material.clone() : new THREE.MeshStandardMaterial({ color, roughness: 0.82 });
+    if (next.color) next.color.setHex(color);
+    if ("roughness" in next) next.roughness = Math.max(next.roughness ?? 0.6, 0.72);
+    return next;
+  };
+  mesh.material = Array.isArray(mesh.material) ? mesh.material.map(apply) : apply(mesh.material);
 }
 
 function buildCharacters(runtime) {
@@ -666,7 +746,7 @@ function makeBillboardTexture(src, label, spriteInfo) {
     state.lastFrame = frame;
     ctx.clearRect(0, 0, 192, 192);
     if (frame) {
-      drawFrameContained(ctx, image, frame, state.frameBounds, key);
+      drawFrameContained(ctx, image, frame, spriteInfo, state.frameBounds);
     } else {
       drawImageContained(ctx, image, 16, 8, 160, 168);
     }
@@ -674,34 +754,79 @@ function makeBillboardTexture(src, label, spriteInfo) {
   }
 }
 
-function drawFrameContained(ctx, image, frame, boundsCache, key) {
-  let bounds = boundsCache.get(key);
+function drawFrameContained(ctx, image, frame, spriteInfo, boundsCache) {
+  const boundsKey = frame.stateName;
+  let bounds = boundsCache.get(boundsKey);
   if (!bounds) {
-    bounds = detectAlphaBounds(frame, image) || {
-      sx: frame.x,
-      sy: frame.y,
-      sw: frame.width,
-      sh: frame.height
-    };
-    boundsCache.set(key, bounds);
+    bounds = detectStateLocalAlphaBounds(frame, spriteInfo, image) || insetLocalBounds(frame);
+    boundsCache.set(boundsKey, bounds);
   }
-  drawImageContained(ctx, image, 14, 8, 164, 172, bounds);
+  drawImageContained(ctx, image, 14, 8, 164, 172, {
+    sx: frame.x + bounds.x,
+    sy: frame.y + bounds.y,
+    sw: bounds.width,
+    sh: bounds.height
+  });
 }
 
-function detectAlphaBounds(frame, image) {
+function detectStateLocalAlphaBounds(frame, spriteInfo, image) {
+  const state = spriteInfo.states[frame.stateName] || spriteInfo.states.idle || {};
+  const frames = Math.max(1, Number(state.frames || 1));
+  const row = Number(state.row || 0);
+  let union = null;
+  for (let frameIndex = 0; frameIndex < frames; frameIndex += 1) {
+    const cell = {
+      x: frameIndex * spriteInfo.frameWidth,
+      y: row * spriteInfo.frameHeight,
+      width: spriteInfo.frameWidth,
+      height: spriteInfo.frameHeight
+    };
+    const local = detectCellLocalAlphaBounds(cell, image);
+    if (!local) continue;
+    union = union
+      ? {
+          x: Math.min(union.x, local.x),
+          y: Math.min(union.y, local.y),
+          maxX: Math.max(union.maxX, local.x + local.width),
+          maxY: Math.max(union.maxY, local.y + local.height)
+        }
+      : {
+          x: local.x,
+          y: local.y,
+          maxX: local.x + local.width,
+          maxY: local.y + local.height
+        };
+  }
+  if (!union) return null;
+  return {
+    x: union.x,
+    y: union.y,
+    width: union.maxX - union.x,
+    height: union.maxY - union.y
+  };
+}
+
+function detectCellLocalAlphaBounds(frame, image) {
+  const inset = Math.min(SPRITE_CELL_INSET_PX, Math.floor(frame.width / 4), Math.floor(frame.height / 4));
+  const sample = {
+    x: frame.x + inset,
+    y: frame.y + inset,
+    width: frame.width - inset * 2,
+    height: frame.height - inset * 2
+  };
   const scratch = document.createElement("canvas");
-  scratch.width = frame.width;
-  scratch.height = frame.height;
+  scratch.width = sample.width;
+  scratch.height = sample.height;
   const scratchCtx = scratch.getContext("2d", { willReadFrequently: true });
-  scratchCtx.drawImage(image, frame.x, frame.y, frame.width, frame.height, 0, 0, frame.width, frame.height);
-  const pixels = scratchCtx.getImageData(0, 0, frame.width, frame.height).data;
-  let minX = frame.width;
-  let minY = frame.height;
+  scratchCtx.drawImage(image, sample.x, sample.y, sample.width, sample.height, 0, 0, sample.width, sample.height);
+  const pixels = scratchCtx.getImageData(0, 0, sample.width, sample.height).data;
+  let minX = sample.width;
+  let minY = sample.height;
   let maxX = -1;
   let maxY = -1;
-  for (let y = 0; y < frame.height; y += 1) {
-    for (let x = 0; x < frame.width; x += 1) {
-      if (pixels[(y * frame.width + x) * 4 + 3] > 8) {
+  for (let y = 0; y < sample.height; y += 1) {
+    for (let x = 0; x < sample.width; x += 1) {
+      if (pixels[(y * sample.width + x) * 4 + 3] > 8) {
         minX = Math.min(minX, x);
         minY = Math.min(minY, y);
         maxX = Math.max(maxX, x);
@@ -711,10 +836,20 @@ function detectAlphaBounds(frame, image) {
   }
   if (maxX < minX || maxY < minY) return null;
   return {
-    sx: frame.x + minX,
-    sy: frame.y + minY,
-    sw: maxX - minX + 1,
-    sh: maxY - minY + 1
+    x: inset + minX,
+    y: inset + minY,
+    width: maxX - minX + 1,
+    height: maxY - minY + 1
+  };
+}
+
+function insetLocalBounds(frame) {
+  const inset = Math.min(SPRITE_CELL_INSET_PX, Math.floor(frame.width / 4), Math.floor(frame.height / 4));
+  return {
+    x: inset,
+    y: inset,
+    width: frame.width - inset * 2,
+    height: frame.height - inset * 2
   };
 }
 
@@ -899,7 +1034,8 @@ function propName(id) {
     flower: "꽃",
     boat: "배",
     dock: "부두",
-    log: "통나무"
+    log: "통나무",
+    campfire: "모닥불"
   }[id] || id;
 }
 

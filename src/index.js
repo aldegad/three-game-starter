@@ -183,11 +183,13 @@ function normalizeVoiceManifest(voices, manifestUrl) {
       file: resolveManifestRelativeUrl(normalized.title.file, manifestUrl)
     };
   }
-  if (Array.isArray(normalized.interactionVoices)) {
-    normalized.interactionVoices = normalized.interactionVoices.map((voice) => ({
+  if (Array.isArray(normalized.interactionVoices) || Array.isArray(normalized.interactions)) {
+    const source = normalized.interactionVoices || normalized.interactions;
+    normalized.interactionVoices = source.map((voice) => ({
       ...voice,
       file: resolveManifestRelativeUrl(voice.file || voice.path, manifestUrl)
     }));
+    normalized.interactions = normalized.interactionVoices;
   }
   if (normalized.characters && typeof normalized.characters === "object") {
     normalized.characters = Object.fromEntries(

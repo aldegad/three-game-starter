@@ -36,11 +36,17 @@ if (!media) {
   requireExisting(resolveManifestPath(media.gameBgm, "assets/generated/media/manifest.json"), "media:gameBgm");
   requireExisting(resolveManifestPath(media.themeSong, "assets/generated/media/manifest.json"), "media:themeSong");
   requireExisting(resolveManifestPath(media.introCatch, "assets/generated/media/manifest.json"), "media:introCatch");
-  requireExisting(media.voiceoverJa, "media:voiceoverJa");
   if (media.voiceoverLanguage !== "ja") failures.push("media:voiceoverLanguage-not-ja");
 }
 
 const voices = readJson("assets/generated/voices/manifest.json") || readJson("assets/generated/audio/manifest.json");
+if (media?.voiceoverJa) {
+  requireExisting(media.voiceoverJa, "media:voiceoverJa");
+} else if (voices?.title?.file || voices?.title?.path) {
+  requireExisting(voices.title.file || voices.title.path, "voices:title");
+} else {
+  failures.push("voiceover-ja-missing");
+}
 const interactionVoices = collectInteractionVoices(voices);
 if (interactionVoices.length < 12) {
   failures.push(`voices:interaction-count-${interactionVoices.length}/12`);
@@ -126,6 +132,7 @@ function resolveManifestPath(value, manifestPath) {
 function collectInteractionVoices(voices) {
   if (!voices) return [];
   if (Array.isArray(voices.interactionVoices)) return voices.interactionVoices;
+  if (Array.isArray(voices.interactions)) return voices.interactions;
   if (voices.characters && typeof voices.characters === "object") {
     return Object.entries(voices.characters).map(([id, value]) => ({ id, ...value }));
   }

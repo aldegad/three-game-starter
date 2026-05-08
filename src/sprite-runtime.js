@@ -51,7 +51,12 @@ export function resolveSpriteSheetUrl(sprite, manifestUrl = "") {
   if (!sprite.sheet) return "";
   if (/^(https?:|data:|blob:|\/)/.test(sprite.sheet)) return sprite.sheet;
   if (!manifestUrl) return sprite.sheet;
-  return new URL(sprite.sheet, manifestUrl).toString();
+  if (manifestUrl.startsWith("/")) return `${manifestUrl.replace(/[^/]+$/, "")}${sprite.sheet}`;
+  try {
+    return new URL(sprite.sheet, manifestUrl).toString();
+  } catch {
+    return `${String(manifestUrl).replace(/[^/]+$/, "")}${sprite.sheet}`;
+  }
 }
 
 export function isAtlasSprite(sprite) {

@@ -111,6 +111,7 @@ function createInitialState(config) {
     nearestId: null,
     dialogueOpen: false,
     lastInteraction: null,
+    input: { keys: [] },
     audio: {
       unlocked: false,
       bgmPlaying: false,
@@ -131,7 +132,7 @@ function createInitialState(config) {
 
 async function loadConfiguredManifests(runtime) {
   const { config, state } = runtime;
-  state.manifests.media = await fetchJson(config.manifests.media);
+  state.manifests.media = normalizeMediaManifest(await fetchJson(config.manifests.media), config.manifests.media);
   state.manifests.dialogueKo = await fetchJson(config.manifests.dialogueKo);
   for (const character of config.characters) {
     if (character.manifest) {
@@ -152,6 +153,25 @@ async function fetchJson(url) {
   } catch {
     return null;
   }
+}
+
+function normalizeMediaManifest(media, manifestUrl) {
+  if (!media) return null;
+  return {
+    ...media,
+    titleStill: resolveManifestRelativeUrl(media.titleStill, manifestUrl),
+    titleVideo: resolveManifestRelativeUrl(media.titleVideo, manifestUrl),
+    voiceoverJa: resolveManifestRelativeUrl(media.voiceoverJa, manifestUrl)
+  };
+}
+
+function resolveManifestRelativeUrl(value, manifestUrl) {
+  if (!value) return value;
+  if (/^(https?:|data:|blob:|\/)/.test(value)) return value;
+  if (value.startsWith("assets/")) return `/${value}`;
+  if (!manifestUrl) return value;
+  const base = manifestUrl.replace(/[^/]+$/, "");
+  return `${base}${value}`;
 }
 
 function showBoot(runtime) {
@@ -268,7 +288,7 @@ function startGame(runtime) {
   const { root, state } = runtime;
   state.phase = "game";
   root.innerHTML = `
-    <main class="tgs-game" data-phase="game">
+    <main class="tgs-game" data-phase="game" tabindex="0">
       <div class="tgs-canvas"></div>
       <section class="tgs-hud">
         <strong>WASD 이동 / F 상호작용</strong>
@@ -281,6 +301,7 @@ function startGame(runtime) {
   `;
   root.querySelector("[data-sound-toggle]").addEventListener("click", () => toggleMute(runtime));
   setupThree(runtime);
+  root.querySelector("[data-phase='game']")?.focus();
 }
 
 function setupThree(runtime) {
@@ -538,12 +559,20 @@ function makeBillboardTexture(src, label, spriteInfo) {
 }
 
 function bindInput(runtime) {
-  window.addEventListener("keydown", (event) => {
+  const keydown = (event) => {
     runtime.keys.add(event.key.toLowerCase());
+    runtime.state.input.keys = [...runtime.keys];
     if (event.key.toLowerCase() === "f") interact(runtime);
     if (event.key === "Escape") closeDialogue(runtime);
-  });
-  window.addEventListener("keyup", (event) => runtime.keys.delete(event.key.toLowerCase()));
+  };
+  const keyup = (event) => {
+    runtime.keys.delete(event.key.toLowerCase());
+    runtime.state.input.keys = [...runtime.keys];
+  };
+  window.addEventListener("keydown", keydown);
+  window.addEventListener("keyup", keyup);
+  runtime.root.querySelector("[data-phase='game']")?.addEventListener("keydown", keydown);
+  runtime.root.querySelector("[data-phase='game']")?.addEventListener("keyup", keyup);
   window.addEventListener("resize", () => {
     runtime.camera.aspect = window.innerWidth / window.innerHeight;
     runtime.camera.updateProjectionMatrix();

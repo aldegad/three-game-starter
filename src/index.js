@@ -579,13 +579,13 @@ function buildWaterSurface(runtime) {
   const normalMap0 = createWaterNormalTexture(0);
   const normalMap1 = createWaterNormalTexture(17);
   const water = new Water(new THREE.PlaneGeometry(30, 22, 1, 1), {
-    color: runtime.config.colors.water,
-    textureWidth: 256,
-    textureHeight: 256,
+    color: 0x67d8ff,
+    textureWidth: 512,
+    textureHeight: 512,
     flowDirection: new THREE.Vector2(0.58, 0.22),
-    flowSpeed: 0.045,
-    reflectivity: 0.12,
-    scale: 2.8,
+    flowSpeed: 0.06,
+    reflectivity: 0.34,
+    scale: 3.2,
     normalMap0,
     normalMap1
   });
@@ -607,9 +607,9 @@ function createWaterNormalTexture(seed = 0) {
     for (let x = 0; x < size; x += 1) {
       const i = (y * size + x) * 4;
       const waveA = Math.sin((x + seed) * 0.32) + Math.cos((y - seed) * 0.24);
-      const waveB = Math.sin((x + y + seed) * 0.18);
-      image.data[i] = 128 + waveA * 34;
-      image.data[i + 1] = 128 + waveB * 30;
+      const waveB = Math.sin((x + y + seed) * 0.18) + Math.cos((x - y + seed) * 0.11);
+      image.data[i] = 128 + waveA * 46;
+      image.data[i + 1] = 128 + waveB * 40;
       image.data[i + 2] = 212;
       image.data[i + 3] = 255;
     }

@@ -13,6 +13,7 @@ export function createHermesPreset({ base = "" } = {}) {
     },
     audio: {
       titleBgm: asset("/assets/reused/audio/bgm-forest-loop.mp3"),
+      gameBgm: asset("/assets/generated/media/game-bgm.mp3"),
       click: asset("/assets/reused/audio/se-click.mp3"),
       voiceover: asset("/assets/generated/voices/title/voiceover-ja.mp3"),
       voiceoverLanguage: "ja"
@@ -24,6 +25,7 @@ export function createHermesPreset({ base = "" } = {}) {
     manifests: {
       media: asset("/assets/generated/media/manifest.json"),
       dialogueKo: asset("/assets/generated/dialogue/dialogue-ko.json"),
+      voices: asset("/assets/generated/voices/manifest.json"),
       props: [
         asset("/assets/generated/props/tripo/manifest-shard-a.json"),
         asset("/assets/generated/props/tripo/manifest-shard-b.json"),

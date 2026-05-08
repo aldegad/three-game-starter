@@ -24,6 +24,19 @@ try {
   const debug = await page.evaluate(() => window.__THREE_GAME_STARTER_DEBUG__);
   if (!debug || debug.phase !== "game") throw new Error("game debug state missing");
   if (!debug.player || Math.abs(debug.player.x) < 0.01) throw new Error("WASD did not move player");
+  if ((debug.characters?.visibleIds?.length || 0) !== 12) throw new Error("12 character roster missing");
+  if ((debug.characters?.animatedIds?.length || 0) < 4) throw new Error("fewer than 4 animated sprite atlas characters");
+  if ((debug.world?.generatedProps?.length || 0) < 3) throw new Error("fewer than 3 generated GLB props loaded");
+  if (!debug.audio?.voiceoverPlayed || debug.audio?.lastVoiceLanguage !== "ja") {
+    throw new Error("Japanese title voiceover was not played");
+  }
+  if (!debug.audio?.interactionVoicePlayed) throw new Error("F interaction voice was not played");
+  if (!String(debug.audio?.titleBgmSource || "").includes("/assets/generated/media/")) {
+    throw new Error("title BGM did not come from generated media manifest");
+  }
+  if (!String(debug.audio?.gameBgmSource || "").includes("/assets/generated/media/")) {
+    throw new Error("game BGM did not come from generated media manifest");
+  }
   console.log("[three-game-starter] smoke PASS");
 } finally {
   await browser.close();

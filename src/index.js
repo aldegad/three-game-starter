@@ -116,13 +116,17 @@ function createInitialState(config) {
       unlocked: false,
       bgmPlaying: false,
       voiceoverPlayed: false,
+      interactionVoicePlayed: false,
       lastVoiceLanguage: null,
+      lastInteractionVoiceId: null,
+      titleBgmSource: null,
+      gameBgmSource: null,
       usedToneFallback: false,
       failovers: []
     },
     characters: { visibleIds: [], animatedIds: [], staticIds: [] },
     sprites: {},
-    manifests: { media: null, dialogueKo: null, sprite: {}, props: [] },
+    manifests: { media: null, dialogueKo: null, voices: null, sprite: {}, props: [] },
     world: {
       generatedProps: [],
       primitiveFailovers: [...config.props]
@@ -134,6 +138,7 @@ async function loadConfiguredManifests(runtime) {
   const { config, state } = runtime;
   state.manifests.media = normalizeMediaManifest(await fetchJson(config.manifests.media), config.manifests.media);
   state.manifests.dialogueKo = await fetchJson(config.manifests.dialogueKo);
+  state.manifests.voices = normalizeVoiceManifest(await fetchJson(config.manifests.voices), config.manifests.voices);
   for (const character of config.characters) {
     if (character.manifest) {
       state.manifests.sprite[character.id] = await fetchJson(character.manifest);
@@ -161,8 +166,41 @@ function normalizeMediaManifest(media, manifestUrl) {
     ...media,
     titleStill: resolveManifestRelativeUrl(media.titleStill, manifestUrl),
     titleVideo: resolveManifestRelativeUrl(media.titleVideo, manifestUrl),
-    voiceoverJa: resolveManifestRelativeUrl(media.voiceoverJa, manifestUrl)
+    voiceoverJa: resolveManifestRelativeUrl(media.voiceoverJa, manifestUrl),
+    titleBgm: resolveManifestRelativeUrl(media.titleBgm, manifestUrl),
+    gameBgm: resolveManifestRelativeUrl(media.gameBgm, manifestUrl),
+    themeSong: resolveManifestRelativeUrl(media.themeSong, manifestUrl),
+    introCatch: resolveManifestRelativeUrl(media.introCatch, manifestUrl)
   };
+}
+
+function normalizeVoiceManifest(voices, manifestUrl) {
+  if (!voices) return null;
+  const normalized = { ...voices };
+  if (normalized.title?.file) {
+    normalized.title = {
+      ...normalized.title,
+      file: resolveManifestRelativeUrl(normalized.title.file, manifestUrl)
+    };
+  }
+  if (Array.isArray(normalized.interactionVoices)) {
+    normalized.interactionVoices = normalized.interactionVoices.map((voice) => ({
+      ...voice,
+      file: resolveManifestRelativeUrl(voice.file || voice.path, manifestUrl)
+    }));
+  }
+  if (normalized.characters && typeof normalized.characters === "object") {
+    normalized.characters = Object.fromEntries(
+      Object.entries(normalized.characters).map(([id, voice]) => [
+        id,
+        {
+          ...voice,
+          file: resolveManifestRelativeUrl(voice.file || voice.path, manifestUrl)
+        }
+      ])
+    );
+  }
+  return normalized;
 }
 
 function resolveManifestRelativeUrl(value, manifestUrl) {
@@ -226,9 +264,13 @@ function showTitle(runtime) {
 
 async function unlockAudio(runtime) {
   const { config, state } = runtime;
+  const media = state.manifests.media || {};
   state.audio.unlocked = true;
-  runtime.audio.titleBgm ||= makeAudio(config.audio.titleBgm, true, state.muted);
-  runtime.audio.click ||= makeAudio(config.audio.click, false, state.muted);
+  const titleBgmSource = media.titleBgm || config.audio.titleBgm;
+  const clickSource = media.introCatch || config.audio.click;
+  state.audio.titleBgmSource = titleBgmSource || null;
+  runtime.audio.titleBgm ||= makeAudio(titleBgmSource, true, state.muted);
+  runtime.audio.click ||= makeAudio(clickSource, false, state.muted);
   try {
     if (runtime.audio.titleBgm) {
       await runtime.audio.titleBgm.play();
@@ -247,7 +289,8 @@ async function unlockAudio(runtime) {
 async function playVoiceover(runtime) {
   const { config, state } = runtime;
   const media = state.manifests.media || {};
-  const voiceSrc = media.voiceoverJa || config.audio.voiceover;
+  const voices = state.manifests.voices || {};
+  const voiceSrc = media.voiceoverJa || voices.title?.file || config.audio.voiceover;
   runtime.audio.voiceover ||= makeAudio(voiceSrc, false, state.muted);
   try {
     await runtime.audio.voiceover?.play();
@@ -255,6 +298,49 @@ async function playVoiceover(runtime) {
     state.audio.lastVoiceLanguage = media.voiceoverLanguage || config.audio.voiceoverLanguage || "ja";
   } catch {
     recordAudioFallback(state, "voiceover-play-blocked");
+  }
+}
+
+async function startGameBgm(runtime) {
+  const { config, state } = runtime;
+  const media = state.manifests.media || {};
+  const gameBgmSource = media.gameBgm || media.themeSong || config.audio.gameBgm || config.audio.titleBgm;
+  state.audio.gameBgmSource = gameBgmSource || null;
+  if (!gameBgmSource) return;
+  if (runtime.audio.titleBgm && media.gameBgm) {
+    runtime.audio.titleBgm.pause();
+  }
+  runtime.audio.gameBgm ||= makeAudio(gameBgmSource, true, state.muted);
+  try {
+    await runtime.audio.gameBgm.play();
+    state.audio.bgmPlaying = true;
+  } catch {
+    recordAudioFallback(state, "game-bgm-play-blocked");
+  }
+}
+
+async function playInteractionVoice(runtime, id) {
+  const { state } = runtime;
+  const voices = state.manifests.voices || {};
+  const voice =
+    voices.characters?.[id] ||
+    voices[id] ||
+    (Array.isArray(voices.interactionVoices)
+      ? voices.interactionVoices.find((entry) => entry.id === id || entry.characterId === id)
+      : null);
+  const src = voice?.file || voice?.path;
+  if (!src) {
+    recordAudioFallback(state, `interaction-voice-missing:${id}`);
+    return;
+  }
+  const audio = makeAudio(src, false, state.muted);
+  try {
+    await audio.play();
+    state.audio.interactionVoicePlayed = true;
+    state.audio.lastInteractionVoiceId = id;
+    state.audio.lastVoiceLanguage = voice.language || voices.voiceoverLanguage || "ja";
+  } catch {
+    recordAudioFallback(state, `interaction-voice-play-blocked:${id}`);
   }
 }
 
@@ -326,6 +412,7 @@ function setupThree(runtime) {
   buildCharacters(runtime);
   bindInput(runtime);
   tick(runtime);
+  startGameBgm(runtime);
 }
 
 function buildWorld(runtime) {
@@ -657,6 +744,7 @@ function interact(runtime) {
   runtime.state.lastInteraction = nearest.id;
   const actor = runtime.actors.get(nearest.id);
   if (actor) actor.state = "talk";
+  playInteractionVoice(runtime, nearest.id);
   const box = runtime.root.querySelector(".tgs-dialogue");
   if (box) {
     box.hidden = false;

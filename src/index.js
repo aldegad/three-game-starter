@@ -43,7 +43,8 @@ const PROP_SHADER_PALETTES = {
   dock: { low: 0x8f5a2c, high: 0xc69358, split: 0.45 },
   log: { low: 0x744522, high: 0xa86735, split: 0.45 },
   flower: { low: 0x4caf6e, high: 0xffd166, split: 0.36 },
-  grass: { low: 0x2f8f55, high: 0x57c879, split: 0.45 }
+  grass: { low: 0x2f8f55, high: 0x57c879, split: 0.45 },
+  campfire: { low: 0x6b3f1f, high: 0xff7a1a, split: 0.42 }
 };
 const CAMPFIRE_POSITION = new THREE.Vector3(0, 0, 0);
 
@@ -109,7 +110,7 @@ function normalizeConfig(options) {
     dialogue: options.dialogue || {},
     manifests: options.manifests || {},
     assetBase: options.assetBase || "",
-    props: options.props || ["tree", "house", "grass", "flower", "boat", "dock", "log"],
+    props: options.props || ["tree", "house", "grass", "flower", "boat", "dock", "log", "campfire"],
     colors: {
       land: options.colors?.land || 0xf6a2ca,
       water: options.colors?.water || 0x38bdf8,

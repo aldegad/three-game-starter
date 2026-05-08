@@ -18,7 +18,7 @@ const characterIds = [
   "moongchi",
   "shuksshuki"
 ];
-const requiredProps = ["tree", "house", "grass", "flower", "boat", "dock", "log"];
+const requiredProps = ["tree", "house", "grass", "flower", "boat", "dock", "log", "campfire"];
 const failures = [];
 
 const runtimeRequired = ["index.html", "package.json", "src/main.js"];
@@ -79,10 +79,19 @@ for (const id of characterIds) {
     failures.push(`sprite:${id}:game-input-missing`);
   }
   const sheet = manifest.sprite_sheet_alpha || manifest.spriteSheetAlpha;
+  const sheetPath = sheet ? path.posix.join(path.posix.dirname(manifestPath), sheet) : null;
+  const reportPath = resolveSpriteReportPath(manifest, manifestPath, sheet);
+  const report = reportPath ? readJson(reportPath) : null;
   const isAnimated = Boolean(sheet && !manifest.degraded_static_fallback && manifest.animation);
-  if (isAnimated && exists(path.posix.join(path.posix.dirname(manifestPath), sheet))) {
+  const reportStrictOk = isStrictSpriteReport(report);
+  if (isAnimated && exists(sheetPath) && reportStrictOk) {
     animatedSpriteCount += 1;
   } else {
+    if (isAnimated && !exists(sheetPath)) failures.push(`sprite:${id}:sheet-missing`);
+    if (isAnimated && !reportPath) failures.push(`sprite:${id}:validator-report-missing`);
+    if (isAnimated && reportPath && !report) failures.push(`sprite:${id}:validator-report-unreadable`);
+    if (isAnimated && report && report.ok !== true) failures.push(`sprite:${id}:validator-report-failed`);
+    if (isAnimated && report?.ok === true && !reportStrictOk) failures.push(`sprite:${id}:validator-report-not-strict`);
     staticSpriteCount += 1;
   }
 }
@@ -143,7 +152,9 @@ function collectInteractionVoices(voices) {
 
 function collectPropAssets() {
   const assets = [];
-  for (const shard of ["a", "b", "c"]) {
+  const integration = readJson("assets/generated/props/manifest.json");
+  if (Array.isArray(integration?.assets)) assets.push(...integration.assets);
+  for (const shard of ["a", "b", "c", "d"]) {
     const manifest = readJson(`assets/generated/props/tripo/manifest-shard-${shard}.json`);
     if (Array.isArray(manifest?.assets)) assets.push(...manifest.assets);
   }
@@ -152,6 +163,37 @@ function collectPropAssets() {
     model: asset.model || asset.glb || asset.files?.model,
     taskId: asset.taskId || asset.task_id
   }));
+}
+
+function resolveSpriteReportPath(manifest, manifestPath, sheet) {
+  const explicit =
+    manifest.sprite_sheet_alpha_report ||
+    manifest.spriteSheetAlphaReport ||
+    manifest.validator_report ||
+    manifest.validatorReport ||
+    manifest.report;
+  if (explicit) return resolveManifestPath(explicit, manifestPath);
+  if (!sheet) return null;
+  return path.posix.join(path.posix.dirname(manifestPath), "sprite-sheet-alpha.report.json");
+}
+
+function isStrictSpriteReport(report) {
+  if (!report || report.ok !== true) return false;
+  if (!report.rules || typeof report.rules !== "object") return false;
+  if (!("max_filled_ratio" in report.rules)) return false;
+  if (!("max_bbox_area_ratio" in report.rules)) return false;
+  if (!("motion_threshold" in report.rules)) return false;
+  const rows = report.row_motion;
+  if (!rows || typeof rows !== "object") return false;
+  for (const state of ["idle", "run", "jump", "talk"]) {
+    const row = rows[state];
+    if (!row || typeof row !== "object") return false;
+    if (!Array.isArray(row.adjacent_deltas)) return false;
+    if (typeof row.distinct_adjacent !== "number") return false;
+    if (typeof row.min_distinct_adjacent !== "number") return false;
+    if (row.distinct_adjacent < row.min_distinct_adjacent) return false;
+  }
+  return true;
 }
 
 function writeReport() {
@@ -164,8 +206,8 @@ function writeReport() {
     `- animatedSprites: ${animatedSpriteCount}/12`,
     `- staticSprites: ${staticSpriteCount}/12`,
     `- interactionVoices: ${interactionVoices.length}/12`,
-    `- generatedGlbProps: ${generatedProps.size}/7`,
-    `- observableProps: ${observableProps.size}/7`,
+    `- generatedGlbProps: ${generatedProps.size}/8`,
+    `- observableProps: ${observableProps.size}/8`,
     "",
     "## Failures",
     ...(failures.length ? failures.map((failure) => `- ${failure}`) : ["- none"])

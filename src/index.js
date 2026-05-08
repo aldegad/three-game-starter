@@ -601,9 +601,15 @@ function addPrimitiveProps(runtime) {
     mesh.position.set(x, 0.08, z);
     mesh.userData.propId = id;
     runtime.scene.add(mesh);
-    runtime.primitiveProps.set(id, mesh);
+    registerPrimitiveProp(runtime, id, mesh);
     runtime.interactables.push({ id, name: propName(id), object: mesh, type: "prop" });
   }
+}
+
+function registerPrimitiveProp(runtime, id, mesh) {
+  const existing = runtime.primitiveProps.get(id) || [];
+  existing.push(mesh);
+  runtime.primitiveProps.set(id, existing);
 }
 
 function loadGeneratedProps(runtime) {
@@ -625,12 +631,7 @@ function loadGeneratedProps(runtime) {
           }
         });
         normalizeGeneratedProp(mesh, placement);
-        const primitive = runtime.primitiveProps.get(asset.assetName);
-        if (primitive) {
-          runtime.scene.remove(primitive);
-          runtime.primitiveProps.delete(asset.assetName);
-          runtime.interactables = runtime.interactables.filter((item) => item.object !== primitive);
-        }
+        removePrimitiveProps(runtime, asset.assetName);
         runtime.scene.add(mesh);
         runtime.interactables.push({ id: asset.assetName, name: propName(asset.assetName), object: mesh, type: "prop" });
         runtime.state.world.generatedProps.push(asset.assetName);
@@ -644,6 +645,17 @@ function loadGeneratedProps(runtime) {
       }
     );
   }
+}
+
+function removePrimitiveProps(runtime, assetName) {
+  const primitives = runtime.primitiveProps.get(assetName) || [];
+  if (!primitives.length) return;
+  for (const primitive of primitives) {
+    runtime.scene.remove(primitive);
+  }
+  runtime.primitiveProps.delete(assetName);
+  const primitiveSet = new Set(primitives);
+  runtime.interactables = runtime.interactables.filter((item) => !primitiveSet.has(item.object));
 }
 
 function collectPropAssets(manifests) {
@@ -744,6 +756,10 @@ function normalizeGeneratedProp(mesh, placement) {
 function tintGeneratedPropMaterial(mesh, id) {
   const palette = PROP_SHADER_PALETTES[id];
   if (!palette) return;
+  if (hasAuthoredMaterial(mesh.material)) {
+    mesh.material = preserveAuthoredMaterial(mesh.material);
+    return;
+  }
   const material = new THREE.MeshStandardMaterial({
     color: palette.low,
     roughness: 0.86,
@@ -769,6 +785,22 @@ function tintGeneratedPropMaterial(mesh, id) {
   };
   material.userData.generatedPropShader = { id, ...palette };
   mesh.material = material;
+}
+
+function hasAuthoredMaterial(material) {
+  if (Array.isArray(material)) return material.some(hasAuthoredMaterial);
+  if (!material) return false;
+  return Boolean(material.map || material.normalMap || material.roughnessMap || material.metalnessMap || material.emissiveMap);
+}
+
+function preserveAuthoredMaterial(material) {
+  if (Array.isArray(material)) return material.map(preserveAuthoredMaterial);
+  if (!material?.clone) return material;
+  const next = material.clone();
+  if ("roughness" in next) next.roughness = Math.min(Math.max(next.roughness ?? 0.72, 0.58), 0.88);
+  if ("metalness" in next) next.metalness = Math.min(next.metalness ?? 0.04, 0.08);
+  next.userData = { ...next.userData, generatedPropMaterial: "preserved-authored-pbr" };
+  return next;
 }
 
 function buildCharacters(runtime) {

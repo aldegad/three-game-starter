@@ -1,0 +1,23 @@
+{
+  "name": "@alex-kuma/three-game-starter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Reusable Three.js starter runtime for fast Kuma dispatch demos.",
+  "exports": {
+    ".": "./src/index.js",
+    "./kuma-studio-boot": "./src/kuma-studio-boot.js",
+    "./sprite-runtime": "./src/sprite-runtime.js",
+    "./styles.css": "./src/styles.css",
+    "./presets/hermes": "./presets/hermes.js"
+  },
+  "bin": {
+    "three-game-starter": "./scripts/create-three-game.mjs"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "peerDependencies": {
+    "three": "^0.170.0"
+  }
+}

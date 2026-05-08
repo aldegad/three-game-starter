@@ -1,0 +1,706 @@
+import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { createKumaStudioBoot } from "./kuma-studio-boot.js";
+import {
+  getSpriteFrame,
+  isAtlasSprite,
+  normalizeSpriteManifest,
+  resolveSpriteSheetUrl
+} from "./sprite-runtime.js";
+
+export { createKumaStudioBoot } from "./kuma-studio-boot.js";
+export {
+  getSpriteFrame,
+  isAtlasSprite,
+  normalizeSpriteManifest,
+  resolveSpriteSheetUrl
+} from "./sprite-runtime.js";
+
+const DEFAULT_DEBUG_KEY = "__THREE_GAME_STARTER_DEBUG__";
+
+export const DEFAULT_CHARACTER_IDS = [
+  "sukuma",
+  "howl",
+  "tookdaki",
+  "darami",
+  "saemi",
+  "koon",
+  "bamdori",
+  "kongkongi",
+  "buri",
+  "lumi",
+  "moongchi",
+  "shuksshuki"
+];
+
+export function createThreeGame(options = {}) {
+  const root = typeof options.root === "string" ? document.querySelector(options.root) : options.root;
+  if (!root) throw new Error("createThreeGame requires a root element");
+
+  const config = normalizeConfig(options);
+  const state = createInitialState(config);
+  window[config.debugKey] = state;
+  if (config.compatDebugKey) window[config.compatDebugKey] = state;
+
+  const runtime = {
+    root,
+    config,
+    state,
+    renderer: null,
+    scene: null,
+    camera: null,
+    clock: null,
+    keys: new Set(),
+    actors: new Map(),
+    interactables: [],
+    primitiveProps: new Map(),
+    audio: {},
+    frameHandle: null,
+    start,
+    destroy
+  };
+
+  return runtime;
+}
+
+export async function start(runtime) {
+  await loadConfiguredManifests(runtime);
+  showBoot(runtime);
+  return runtime;
+}
+
+export function destroy(runtime) {
+  if (runtime.frameHandle) cancelAnimationFrame(runtime.frameHandle);
+  runtime.renderer?.dispose?.();
+  runtime.root.innerHTML = "";
+}
+
+function normalizeConfig(options) {
+  return {
+    title: options.title || "KUMA STUDIO",
+    subtitle: options.subtitle || "dispatch fanout to playable world",
+    cta: options.cta || "스레드 @darkest_alex 팔로우!",
+    debugKey: options.debugKey || DEFAULT_DEBUG_KEY,
+    compatDebugKey: options.compatDebugKey || null,
+    boot: {
+      logo: options.boot?.logo || "",
+      background: options.boot?.background || "",
+      clickLabel: options.boot?.clickLabel || "CLICK SCREEN"
+    },
+    titleMedia: options.titleMedia || {},
+    audio: options.audio || {},
+    characters: options.characters || [],
+    dialogue: options.dialogue || {},
+    manifests: options.manifests || {},
+    assetBase: options.assetBase || "",
+    props: options.props || ["tree", "house", "grass", "flower", "boat", "dock", "log"],
+    colors: {
+      land: options.colors?.land || 0xf6a2ca,
+      water: options.colors?.water || 0x38bdf8,
+      grass: options.colors?.grass || 0x55c870,
+      accent: options.colors?.accent || "#ffd166"
+    }
+  };
+}
+
+function createInitialState(config) {
+  return {
+    phase: "boot",
+    muted: localStorage.getItem("three-game-starter-muted") === "1",
+    player: { x: 0, z: 0 },
+    nearestId: null,
+    dialogueOpen: false,
+    lastInteraction: null,
+    audio: {
+      unlocked: false,
+      bgmPlaying: false,
+      voiceoverPlayed: false,
+      lastVoiceLanguage: null,
+      usedToneFallback: false,
+      failovers: []
+    },
+    characters: { visibleIds: [], animatedIds: [], staticIds: [] },
+    sprites: {},
+    manifests: { media: null, dialogueKo: null, sprite: {}, props: [] },
+    world: {
+      generatedProps: [],
+      primitiveFailovers: [...config.props]
+    }
+  };
+}
+
+async function loadConfiguredManifests(runtime) {
+  const { config, state } = runtime;
+  state.manifests.media = await fetchJson(config.manifests.media);
+  state.manifests.dialogueKo = await fetchJson(config.manifests.dialogueKo);
+  for (const character of config.characters) {
+    if (character.manifest) {
+      state.manifests.sprite[character.id] = await fetchJson(character.manifest);
+    }
+  }
+  if (Array.isArray(config.manifests.props)) {
+    state.manifests.props = (await Promise.all(config.manifests.props.map(fetchJson))).filter(Boolean);
+  }
+}
+
+async function fetchJson(url) {
+  if (!url) return null;
+  try {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+function showBoot(runtime) {
+  const { root, config, state } = runtime;
+  state.phase = "boot";
+  createKumaStudioBoot({
+    root,
+    title: config.title,
+    clickLabel: config.boot.clickLabel,
+    logoUrl: config.boot.logo,
+    backgroundUrl: config.boot.background,
+    muted: state.muted,
+    audio: {
+      bgm: config.audio.titleBgm,
+      click: config.audio.click
+    },
+    debug: state,
+    onEnter: async () => {
+      await unlockAudio(runtime);
+      showTitle(runtime);
+    }
+  });
+}
+
+function showTitle(runtime) {
+  const { root, config, state } = runtime;
+  state.phase = "title";
+  const media = state.manifests.media || {};
+  const still = media.titleStill || config.titleMedia.still || config.boot.background || "";
+  const video = media.titleVideo || config.titleMedia.video || "";
+  root.innerHTML = `
+    <main class="tgs-title" data-phase="title">
+      ${video ? `<video class="tgs-title-media" src="${video}" autoplay muted loop playsinline></video>` : `<img class="tgs-title-media" src="${still}" alt="" />`}
+      <button class="tgs-sound" data-sound-toggle type="button">${state.muted ? "소리 끔" : "소리 켬"}</button>
+      <section class="tgs-title-copy">
+        <h1>${escapeHtml(config.title)}</h1>
+        <p>${escapeHtml(config.subtitle)}</p>
+        <button class="tgs-start" type="button">Start</button>
+      </section>
+      <aside class="tgs-status">
+        <strong>${escapeHtml(config.title)}</strong>
+        <span>${escapeHtml(config.cta)}</span>
+      </aside>
+    </main>
+  `;
+  root.querySelector("[data-sound-toggle]").addEventListener("click", () => toggleMute(runtime));
+  root.querySelector(".tgs-start").addEventListener("click", async () => {
+    await playVoiceover(runtime);
+    startGame(runtime);
+  });
+}
+
+async function unlockAudio(runtime) {
+  const { config, state } = runtime;
+  state.audio.unlocked = true;
+  runtime.audio.titleBgm ||= makeAudio(config.audio.titleBgm, true, state.muted);
+  runtime.audio.click ||= makeAudio(config.audio.click, false, state.muted);
+  try {
+    if (runtime.audio.titleBgm) {
+      await runtime.audio.titleBgm.play();
+      state.audio.bgmPlaying = true;
+    }
+  } catch {
+    recordAudioFallback(state, "title-bgm-play-blocked");
+  }
+  try {
+    await runtime.audio.click?.play();
+  } catch {
+    recordAudioFallback(state, "click-se-play-blocked");
+  }
+}
+
+async function playVoiceover(runtime) {
+  const { config, state } = runtime;
+  const media = state.manifests.media || {};
+  const voiceSrc = media.voiceoverJa || config.audio.voiceover;
+  runtime.audio.voiceover ||= makeAudio(voiceSrc, false, state.muted);
+  try {
+    await runtime.audio.voiceover?.play();
+    state.audio.voiceoverPlayed = true;
+    state.audio.lastVoiceLanguage = media.voiceoverLanguage || config.audio.voiceoverLanguage || "ja";
+  } catch {
+    recordAudioFallback(state, "voiceover-play-blocked");
+  }
+}
+
+function makeAudio(src, loop, muted) {
+  if (!src) return null;
+  const audio = new Audio(src);
+  audio.loop = loop;
+  audio.preload = "auto";
+  audio.volume = loop ? 0.32 : 0.74;
+  audio.muted = muted;
+  return audio;
+}
+
+function toggleMute(runtime) {
+  const { state } = runtime;
+  state.muted = !state.muted;
+  localStorage.setItem("three-game-starter-muted", state.muted ? "1" : "0");
+  for (const audio of Object.values(runtime.audio)) {
+    if (audio) audio.muted = state.muted;
+  }
+  const button = runtime.root.querySelector("[data-sound-toggle]");
+  if (button) button.textContent = state.muted ? "소리 끔" : "소리 켬";
+}
+
+function recordAudioFallback(state, reason) {
+  state.audio.usedToneFallback = true;
+  if (!state.audio.failovers.includes(reason)) state.audio.failovers.push(reason);
+}
+
+function startGame(runtime) {
+  const { root, state } = runtime;
+  state.phase = "game";
+  root.innerHTML = `
+    <main class="tgs-game" data-phase="game">
+      <div class="tgs-canvas"></div>
+      <section class="tgs-hud">
+        <strong>WASD 이동 / F 상호작용</strong>
+        <span>${escapeHtml(runtime.config.cta)}</span>
+      </section>
+      <button class="tgs-sound tgs-game-sound" data-sound-toggle type="button">${state.muted ? "소리 끔" : "소리 켬"}</button>
+      <div class="tgs-hint" hidden>F</div>
+      <div class="tgs-dialogue" hidden><strong></strong><p></p></div>
+    </main>
+  `;
+  root.querySelector("[data-sound-toggle]").addEventListener("click", () => toggleMute(runtime));
+  setupThree(runtime);
+}
+
+function setupThree(runtime) {
+  const container = runtime.root.querySelector(".tgs-canvas");
+  runtime.scene = new THREE.Scene();
+  runtime.scene.background = new THREE.Color(0x8dd8f8);
+  runtime.camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 100);
+  runtime.camera.position.set(8, 8, 9);
+  runtime.camera.lookAt(0, 0, 0);
+  runtime.renderer = new THREE.WebGLRenderer({ antialias: true });
+  runtime.renderer.setSize(window.innerWidth, window.innerHeight);
+  runtime.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  container.append(runtime.renderer.domElement);
+  runtime.clock = new THREE.Clock();
+
+  runtime.scene.add(new THREE.HemisphereLight(0xffffff, 0x6b7280, 2.3));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.1);
+  sun.position.set(4, 8, 3);
+  runtime.scene.add(sun);
+
+  buildWorld(runtime);
+  buildCharacters(runtime);
+  bindInput(runtime);
+  tick(runtime);
+}
+
+function buildWorld(runtime) {
+  const { config, scene } = runtime;
+  const land = new THREE.Mesh(
+    new THREE.BoxGeometry(13, 0.35, 9),
+    new THREE.MeshStandardMaterial({ color: config.colors.land, roughness: 0.78 })
+  );
+  land.position.y = -0.2;
+  scene.add(land);
+  const waterMaterial = new THREE.MeshStandardMaterial({ color: config.colors.water, roughness: 0.62 });
+  for (const z of [-6.2, 6.2]) {
+    const water = new THREE.Mesh(new THREE.BoxGeometry(15, 0.12, 2.2), waterMaterial);
+    water.position.set(0, -0.28, z);
+    scene.add(water);
+  }
+  addPrimitiveProps(runtime);
+  loadGeneratedProps(runtime);
+}
+
+function addPrimitiveProps(runtime) {
+  const placements = [
+    ["tree", -4.7, -2.6],
+    ["tree", 4.6, 2.6],
+    ["house", -4.0, 1.5],
+    ["boat", 4.6, -4.9],
+    ["dock", 1.8, -4.2],
+    ["log", -1.2, -3.0],
+    ["flower", -5.4, 3.0],
+    ["grass", 1.6, 2.2]
+  ];
+  for (const [id, x, z] of placements) {
+    const mesh = makePropMesh(id);
+    mesh.position.set(x, 0.08, z);
+    mesh.userData.propId = id;
+    runtime.scene.add(mesh);
+    runtime.primitiveProps.set(id, mesh);
+    runtime.interactables.push({ id, name: propName(id), object: mesh, type: "prop" });
+  }
+}
+
+function loadGeneratedProps(runtime) {
+  const assets = collectPropAssets(runtime.state.manifests.props);
+  if (!assets.length) return;
+  const loader = new GLTFLoader();
+  for (const asset of assets) {
+    if (!asset.model) continue;
+    const url = resolveRuntimeAssetUrl(asset.model, runtime.config.assetBase);
+    loader.load(
+      url,
+      (gltf) => {
+        const mesh = gltf.scene;
+        const placement = propPlacement(asset.assetName);
+        mesh.position.set(placement.x, 0.08, placement.z);
+        mesh.scale.setScalar(placement.scale);
+        mesh.traverse((child) => {
+          if (child.isMesh) child.castShadow = child.receiveShadow = true;
+        });
+        const primitive = runtime.primitiveProps.get(asset.assetName);
+        if (primitive) {
+          runtime.scene.remove(primitive);
+          runtime.primitiveProps.delete(asset.assetName);
+          runtime.interactables = runtime.interactables.filter((item) => item.object !== primitive);
+        }
+        runtime.scene.add(mesh);
+        runtime.interactables.push({ id: asset.assetName, name: propName(asset.assetName), object: mesh, type: "prop" });
+        runtime.state.world.generatedProps.push(asset.assetName);
+        runtime.state.world.primitiveFailovers = runtime.state.world.primitiveFailovers.filter((id) => id !== asset.assetName);
+      },
+      undefined,
+      () => {
+        if (!runtime.state.world.primitiveFailovers.includes(asset.assetName)) {
+          runtime.state.world.primitiveFailovers.push(asset.assetName);
+        }
+      }
+    );
+  }
+}
+
+function collectPropAssets(manifests) {
+  const assets = [];
+  for (const manifest of manifests || []) {
+    if (!manifest) continue;
+    if (Array.isArray(manifest.assets)) {
+      for (const asset of manifest.assets) {
+        assets.push({
+          assetName: asset.assetName || asset.asset_name,
+          model: asset.model || asset.files?.model
+        });
+      }
+    } else if (manifest.asset_name || manifest.assetName) {
+      assets.push({
+        assetName: manifest.asset_name || manifest.assetName,
+        model: manifest.model || manifest.files?.model
+      });
+    }
+  }
+  return assets.filter((asset) => asset.assetName && asset.model);
+}
+
+function propPlacement(id) {
+  return {
+    tree: { x: -4.7, z: -2.6, scale: 0.75 },
+    house: { x: -4.0, z: 1.5, scale: 0.7 },
+    boat: { x: 4.6, z: -4.9, scale: 0.75 },
+    dock: { x: 1.8, z: -4.2, scale: 0.8 },
+    log: { x: -1.2, z: -3.0, scale: 0.85 },
+    flower: { x: -5.4, z: 3.0, scale: 0.7 },
+    grass: { x: 1.6, z: 2.2, scale: 0.7 }
+  }[id] || { x: 0, z: 0, scale: 0.75 };
+}
+
+function makePropMesh(id) {
+  const group = new THREE.Group();
+  if (id === "tree") {
+    const trunk = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.8, 0.35), new THREE.MeshStandardMaterial({ color: 0x8b5a2b }));
+    trunk.position.y = 0.35;
+    const crown = new THREE.Mesh(new THREE.ConeGeometry(0.9, 1.5, 4), new THREE.MeshStandardMaterial({ color: 0x38b66b }));
+    crown.position.y = 1.35;
+    group.add(trunk, crown);
+  } else if (id === "house") {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.1, 1.4), new THREE.MeshStandardMaterial({ color: 0xf5e6b2 }));
+    body.position.y = 0.55;
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.2, 0.75, 4), new THREE.MeshStandardMaterial({ color: 0xf97373 }));
+    roof.position.y = 1.35;
+    roof.rotation.y = Math.PI / 4;
+    group.add(body, roof);
+  } else {
+    const color = id === "boat" || id === "dock" || id === "log" ? 0xa86735 : id === "flower" ? 0xffd166 : 0x4ade80;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.28, 0.42), new THREE.MeshStandardMaterial({ color }));
+    mesh.position.y = 0.18;
+    group.add(mesh);
+  }
+  return group;
+}
+
+function buildCharacters(runtime) {
+  const { config, state, scene } = runtime;
+  const chars = config.characters.length ? config.characters : DEFAULT_CHARACTER_IDS.map((id) => ({ id, name: id }));
+  chars.forEach((character, index) => {
+    const manifest = state.manifests.sprite[character.id] || {};
+    const spriteInfo = normalizeSpriteManifest(manifest, { id: character.id, base: character.image });
+    const atlasUrl = resolveSpriteSheetUrl(spriteInfo, character.manifest);
+    const baseUrl = resolveRuntimeAssetUrl(spriteInfo.base || character.image, manifestUrlBase(character.manifest));
+    const animated = isAtlasSprite(spriteInfo);
+    const billboard = makeBillboardTexture(animated ? atlasUrl : baseUrl, character.name || character.id, spriteInfo);
+    const texture = billboard.texture;
+    const material = new THREE.SpriteMaterial({ map: texture, transparent: true });
+    const sprite = new THREE.Sprite(material);
+    const angle = (index / chars.length) * Math.PI * 2;
+    sprite.position.set(Math.cos(angle) * 4.2, 1.05, Math.sin(angle) * 2.8);
+    sprite.scale.set(1.25, 1.25, 1);
+    scene.add(sprite);
+    const actor = {
+      id: character.id,
+      name: character.name || character.id,
+      sprite,
+      billboard,
+      spriteInfo,
+      animated,
+      state: index === 0 ? "idle" : "idle",
+      frameIndex: 0,
+      frameTick: 0,
+      wanderPhase: index * 0.53
+    };
+    runtime.actors.set(character.id, actor);
+    runtime.interactables.push({ id: character.id, name: actor.name, object: sprite, type: "npc" });
+    state.sprites[character.id] = actorDebug(actor);
+    state.characters.visibleIds.push(character.id);
+    (animated ? state.characters.animatedIds : state.characters.staticIds).push(character.id);
+  });
+}
+
+function makeBillboardTexture(src, label, spriteInfo) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 192;
+  canvas.height = 192;
+  const ctx = canvas.getContext("2d");
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const state = {
+    texture,
+    ctx,
+    image: null,
+    loaded: false,
+    lastFrameKey: "",
+    draw
+  };
+  const drawFallback = () => {
+    ctx.clearRect(0, 0, 192, 192);
+    ctx.fillStyle = "#e7f0ff";
+    ctx.beginPath();
+    ctx.ellipse(96, 86, 48, 62, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#253247";
+    ctx.font = "700 22px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(label.slice(0, 2).toUpperCase(), 96, 104);
+    texture.needsUpdate = true;
+  };
+  if (!src) {
+    drawFallback();
+    return state;
+  }
+  const image = new Image();
+  state.image = image;
+  image.crossOrigin = "anonymous";
+  image.onload = () => {
+    state.loaded = true;
+    draw("idle", 0);
+  };
+  image.onerror = drawFallback;
+  image.src = src;
+  drawFallback();
+  return state;
+
+  function draw(actorState, elapsedMs) {
+    if (!state.loaded) return;
+    const frame = isAtlasSprite(spriteInfo) ? getSpriteFrame(spriteInfo, actorState, elapsedMs) : null;
+    const key = frame ? `${frame.stateName}:${frame.frameIndex}` : "static";
+    if (key === state.lastFrameKey) return;
+    state.lastFrameKey = key;
+    ctx.clearRect(0, 0, 192, 192);
+    if (frame) {
+      ctx.drawImage(image, frame.x, frame.y, frame.width, frame.height, 16, 8, 160, 168);
+    } else {
+      ctx.drawImage(image, 16, 8, 160, 168);
+    }
+    texture.needsUpdate = true;
+  }
+}
+
+function bindInput(runtime) {
+  window.addEventListener("keydown", (event) => {
+    runtime.keys.add(event.key.toLowerCase());
+    if (event.key.toLowerCase() === "f") interact(runtime);
+    if (event.key === "Escape") closeDialogue(runtime);
+  });
+  window.addEventListener("keyup", (event) => runtime.keys.delete(event.key.toLowerCase()));
+  window.addEventListener("resize", () => {
+    runtime.camera.aspect = window.innerWidth / window.innerHeight;
+    runtime.camera.updateProjectionMatrix();
+    runtime.renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+}
+
+function tick(runtime) {
+  const dt = Math.min(runtime.clock.getDelta(), 0.05);
+  updatePlayer(runtime, dt);
+  updateActors(runtime, dt);
+  updateNearest(runtime);
+  runtime.renderer.render(runtime.scene, runtime.camera);
+  runtime.frameHandle = requestAnimationFrame(() => tick(runtime));
+}
+
+function updatePlayer(runtime, dt) {
+  const actor = runtime.actors.get("sukuma") || [...runtime.actors.values()][0];
+  if (!actor) return;
+  const speed = 3.2;
+  let dx = 0;
+  let dz = 0;
+  if (runtime.keys.has("w") || runtime.keys.has("arrowup")) dz -= 1;
+  if (runtime.keys.has("s") || runtime.keys.has("arrowdown")) dz += 1;
+  if (runtime.keys.has("a") || runtime.keys.has("arrowleft")) dx -= 1;
+  if (runtime.keys.has("d") || runtime.keys.has("arrowright")) dx += 1;
+  const moving = dx || dz;
+  if (moving) {
+    const length = Math.hypot(dx, dz) || 1;
+    actor.sprite.position.x += (dx / length) * speed * dt;
+    actor.sprite.position.z += (dz / length) * speed * dt;
+    actor.state = "run";
+  } else {
+    actor.state = "idle";
+  }
+  runtime.state.player.x = actor.sprite.position.x;
+  runtime.state.player.z = actor.sprite.position.z;
+}
+
+function updateActors(runtime, dt) {
+  const time = performance.now() / 1000;
+  for (const actor of runtime.actors.values()) {
+    if (actor.id !== "sukuma" && actor.id === "tookdaki") {
+      actor.sprite.position.x += Math.sin(time + actor.wanderPhase) * dt * 0.55;
+      actor.sprite.position.z += Math.cos(time * 0.8 + actor.wanderPhase) * dt * 0.36;
+      actor.state = "run";
+    }
+    actor.frameTick += 1;
+    const maxFrame = actor.state === "run" ? 6 : 4;
+    actor.frameIndex = Math.floor(actor.frameTick / 10) % maxFrame;
+    actor.billboard?.draw?.(actor.state, performance.now());
+    runtime.state.sprites[actor.id] = actorDebug(actor);
+  }
+}
+
+function updateNearest(runtime) {
+  const player = runtime.actors.get("sukuma") || [...runtime.actors.values()][0];
+  if (!player) return;
+  let nearest = null;
+  let dist = Infinity;
+  for (const item of runtime.interactables) {
+    if (item.object === player.sprite) continue;
+    const d = player.sprite.position.distanceTo(item.object.position);
+    if (d < dist) {
+      nearest = item;
+      dist = d;
+    }
+  }
+  runtime.state.nearestId = nearest?.id || null;
+  const hint = runtime.root.querySelector(".tgs-hint");
+  if (hint) {
+    hint.hidden = !nearest || dist > 3.2;
+    hint.textContent = nearest ? `F ${nearest.name}` : "F";
+  }
+}
+
+function interact(runtime) {
+  const nearest = runtime.interactables.find((item) => item.id === runtime.state.nearestId);
+  if (!nearest) return;
+  const [name, text] = resolveDialogue(runtime, nearest);
+  runtime.state.dialogueOpen = true;
+  runtime.state.lastInteraction = nearest.id;
+  const actor = runtime.actors.get(nearest.id);
+  if (actor) actor.state = "talk";
+  const box = runtime.root.querySelector(".tgs-dialogue");
+  if (box) {
+    box.hidden = false;
+    box.querySelector("strong").textContent = name;
+    box.querySelector("p").textContent = text;
+  }
+}
+
+function closeDialogue(runtime) {
+  runtime.state.dialogueOpen = false;
+  const box = runtime.root.querySelector(".tgs-dialogue");
+  if (box) box.hidden = true;
+}
+
+function resolveDialogue(runtime, item) {
+  const dialogue = runtime.state.manifests.dialogueKo?.[item.id] || runtime.config.dialogue[item.id];
+  if (Array.isArray(dialogue)) return [dialogue[0] || item.name, dialogue[1] || ""];
+  if (dialogue?.name || dialogue?.text) return [dialogue.name || item.name, dialogue.text || ""];
+  if (item.type === "prop") return [item.name, `${item.name}도 generated asset과 runtime failover를 분리해서 보고합니다.`];
+  return [item.name, "dispatch가 연결되면 나는 바로 대화할 수 있어."];
+}
+
+function actorDebug(actor) {
+  return {
+    state: actor.state,
+    frameIndex: actor.frameIndex,
+    frameTick: actor.frameTick,
+    x: actor.sprite.position.x,
+    z: actor.sprite.position.z,
+    degradedStatic: !actor.animated
+  };
+}
+
+function resolveRuntimeAssetUrl(value, base = "") {
+  if (!value) return "";
+  if (/^(https?:|data:|blob:|\/)/.test(value)) return value;
+  const generatedIndex = value.indexOf("/assets/generated/");
+  if (generatedIndex >= 0) return value.slice(generatedIndex);
+  if (base) {
+    try {
+      return new URL(value, base).toString();
+    } catch {
+      return `${base.replace(/\/?$/, "/")}${value.replace(/^\/+/, "")}`;
+    }
+  }
+  return `/${value.replace(/^\/+/, "")}`;
+}
+
+function manifestUrlBase(manifestUrl) {
+  if (!manifestUrl) return "";
+  try {
+    return new URL(".", manifestUrl).toString();
+  } catch {
+    return manifestUrl.replace(/[^/]+$/, "");
+  }
+}
+
+function propName(id) {
+  return {
+    tree: "나무",
+    house: "집",
+    grass: "풀",
+    flower: "꽃",
+    boat: "배",
+    dock: "부두",
+    log: "통나무"
+  }[id] || id;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}

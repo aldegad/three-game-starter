@@ -23,14 +23,25 @@ try {
   await page.screenshot({ path: "docs/qa/game-after-f.png", fullPage: true });
   const debug = await page.evaluate(() => window.__THREE_GAME_STARTER_DEBUG__);
   if (!debug || debug.phase !== "game") throw new Error("game debug state missing");
+  if (debug.boot?.bgmPlaying) throw new Error("boot splash played reference BGM");
   if (!debug.player || Math.abs(debug.player.x) < 0.01) throw new Error("WASD did not move player");
   if ((debug.characters?.visibleIds?.length || 0) !== 12) throw new Error("12 character roster missing");
   if ((debug.characters?.animatedIds?.length || 0) < 4) throw new Error("fewer than 4 animated sprite atlas characters");
+  const playerSprite = debug.sprites?.sukuma || {};
+  if (!String(playerSprite.source || "").includes("sprite-sheet-alpha.png")) {
+    throw new Error("player is not consuming sprite-sheet-alpha.png");
+  }
+  if (playerSprite.frame?.width !== 256 || playerSprite.frame?.height !== 256) {
+    throw new Error(`sprite atlas frame is not 256x256: ${JSON.stringify(playerSprite.frame)}`);
+  }
   if ((debug.world?.generatedProps?.length || 0) < 3) throw new Error("fewer than 3 generated GLB props loaded");
   if (!debug.audio?.voiceoverPlayed || debug.audio?.lastVoiceLanguage !== "ja") {
     throw new Error("Japanese title voiceover was not played");
   }
   if (!debug.audio?.interactionVoicePlayed) throw new Error("F interaction voice was not played");
+  if (!String(debug.audio?.lastInteractionVoiceSrc || "").includes("/assets/generated/voices/interactions/")) {
+    throw new Error("F interaction voice did not use generated interaction mp3");
+  }
   if (!String(debug.audio?.titleBgmSource || "").includes("/assets/generated/media/")) {
     throw new Error("title BGM did not come from generated media manifest");
   }

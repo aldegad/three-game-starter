@@ -12,7 +12,7 @@ export function createHermesPreset({ base = "" } = {}) {
       clickLabel: "CLICK SCREEN"
     },
     audio: {
-      titleBgm: asset("/assets/reused/audio/bgm-forest-loop.mp3"),
+      titleBgm: asset("/assets/generated/media/title-bgm.mp3"),
       gameBgm: asset("/assets/generated/media/game-bgm.mp3"),
       click: asset("/assets/reused/audio/se-click.mp3"),
       voiceover: asset("/assets/generated/voices/title/voiceover-ja.mp3"),

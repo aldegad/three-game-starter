@@ -54,7 +54,7 @@ export function createThreeGame(options = {}) {
     actors: new Map(),
     interactables: [],
     primitiveProps: new Map(),
-    audio: {},
+    audio: { interactions: new Map() },
     frameHandle: null,
     start,
     destroy
@@ -119,6 +119,8 @@ function createInitialState(config) {
       interactionVoicePlayed: false,
       lastVoiceLanguage: null,
       lastInteractionVoiceId: null,
+      lastInteractionVoiceSrc: null,
+      lastInteractionVoiceError: null,
       titleBgmSource: null,
       gameBgmSource: null,
       usedToneFallback: false,
@@ -225,7 +227,7 @@ function showBoot(runtime) {
     backgroundUrl: config.boot.background,
     muted: state.muted,
     audio: {
-      bgm: config.audio.titleBgm,
+      bgm: null,
       click: config.audio.click
     },
     debug: state,
@@ -324,26 +326,43 @@ async function startGameBgm(runtime) {
 async function playInteractionVoice(runtime, id) {
   const { state } = runtime;
   const voices = state.manifests.voices || {};
-  const voice =
-    voices.characters?.[id] ||
-    voices[id] ||
-    (Array.isArray(voices.interactionVoices)
-      ? voices.interactionVoices.find((entry) => entry.id === id || entry.characterId === id)
-      : null);
+  const voice = resolveInteractionVoice(voices, id);
   const src = voice?.file || voice?.path;
+  state.audio.lastInteractionVoiceId = id;
+  state.audio.lastInteractionVoiceSrc = src || null;
+  state.audio.lastInteractionVoiceError = null;
   if (!src) {
     recordAudioFallback(state, `interaction-voice-missing:${id}`);
     return;
   }
-  const audio = makeAudio(src, false, state.muted);
+  const audio = getInteractionAudio(runtime, id, src);
   try {
+    audio.currentTime = 0;
     await audio.play();
     state.audio.interactionVoicePlayed = true;
-    state.audio.lastInteractionVoiceId = id;
     state.audio.lastVoiceLanguage = voice.language || voices.voiceoverLanguage || "ja";
-  } catch {
+  } catch (error) {
+    state.audio.lastInteractionVoiceError = `${error?.name || "AudioError"}: ${error?.message || "play failed"}`;
     recordAudioFallback(state, `interaction-voice-play-blocked:${id}`);
   }
+}
+
+function resolveInteractionVoice(voices, id) {
+  return (
+    voices.characters?.[id] ||
+    voices[id] ||
+    (Array.isArray(voices.interactionVoices)
+      ? voices.interactionVoices.find((entry) => entry.id === id || entry.characterId === id)
+      : null)
+  );
+}
+
+function getInteractionAudio(runtime, id, src) {
+  const existing = runtime.audio.interactions.get(id);
+  if (existing && existing.src.endsWith(src)) return existing;
+  const audio = makeAudio(src, false, runtime.state.muted);
+  runtime.audio.interactions.set(id, audio);
+  return audio;
 }
 
 function makeAudio(src, loop, muted) {
@@ -361,7 +380,11 @@ function toggleMute(runtime) {
   state.muted = !state.muted;
   localStorage.setItem("three-game-starter-muted", state.muted ? "1" : "0");
   for (const audio of Object.values(runtime.audio)) {
-    if (audio) audio.muted = state.muted;
+    if (audio instanceof Map) {
+      for (const item of audio.values()) item.muted = state.muted;
+    } else if (audio) {
+      audio.muted = state.muted;
+    }
   }
   const button = runtime.root.querySelector("[data-sound-toggle]");
   if (button) button.textContent = state.muted ? "소리 끔" : "소리 켬";
@@ -601,6 +624,9 @@ function makeBillboardTexture(src, label, spriteInfo) {
     image: null,
     loaded: false,
     lastFrameKey: "",
+    lastFrame: null,
+    source: src || "",
+    frameBounds: new Map(),
     draw
   };
   const drawFallback = () => {
@@ -637,14 +663,72 @@ function makeBillboardTexture(src, label, spriteInfo) {
     const key = frame ? `${frame.stateName}:${frame.frameIndex}` : "static";
     if (key === state.lastFrameKey) return;
     state.lastFrameKey = key;
+    state.lastFrame = frame;
     ctx.clearRect(0, 0, 192, 192);
     if (frame) {
-      ctx.drawImage(image, frame.x, frame.y, frame.width, frame.height, 16, 8, 160, 168);
+      drawFrameContained(ctx, image, frame, state.frameBounds, key);
     } else {
-      ctx.drawImage(image, 16, 8, 160, 168);
+      drawImageContained(ctx, image, 16, 8, 160, 168);
     }
     texture.needsUpdate = true;
   }
+}
+
+function drawFrameContained(ctx, image, frame, boundsCache, key) {
+  let bounds = boundsCache.get(key);
+  if (!bounds) {
+    bounds = detectAlphaBounds(frame, image) || {
+      sx: frame.x,
+      sy: frame.y,
+      sw: frame.width,
+      sh: frame.height
+    };
+    boundsCache.set(key, bounds);
+  }
+  drawImageContained(ctx, image, 14, 8, 164, 172, bounds);
+}
+
+function detectAlphaBounds(frame, image) {
+  const scratch = document.createElement("canvas");
+  scratch.width = frame.width;
+  scratch.height = frame.height;
+  const scratchCtx = scratch.getContext("2d", { willReadFrequently: true });
+  scratchCtx.drawImage(image, frame.x, frame.y, frame.width, frame.height, 0, 0, frame.width, frame.height);
+  const pixels = scratchCtx.getImageData(0, 0, frame.width, frame.height).data;
+  let minX = frame.width;
+  let minY = frame.height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < frame.height; y += 1) {
+    for (let x = 0; x < frame.width; x += 1) {
+      if (pixels[(y * frame.width + x) * 4 + 3] > 8) {
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x);
+        maxY = Math.max(maxY, y);
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  return {
+    sx: frame.x + minX,
+    sy: frame.y + minY,
+    sw: maxX - minX + 1,
+    sh: maxY - minY + 1
+  };
+}
+
+function drawImageContained(ctx, image, dx, dy, dw, dh, source = null) {
+  const sx = source?.sx ?? 0;
+  const sy = source?.sy ?? 0;
+  const sw = source?.sw ?? image.naturalWidth ?? image.width;
+  const sh = source?.sh ?? image.naturalHeight ?? image.height;
+  const scale = Math.min(dw / sw, dh / sh);
+  const width = sw * scale;
+  const height = sh * scale;
+  const x = dx + (dw - width) / 2;
+  const y = dy + (dh - height) / 2;
+  ctx.drawImage(image, sx, sy, sw, sh, x, y, width, height);
 }
 
 function bindInput(runtime) {
@@ -776,7 +860,10 @@ function actorDebug(actor) {
     frameTick: actor.frameTick,
     x: actor.sprite.position.x,
     z: actor.sprite.position.z,
-    degradedStatic: !actor.animated
+    degradedStatic: !actor.animated,
+    animated: actor.animated,
+    source: actor.billboard?.source || "",
+    frame: actor.billboard?.lastFrame || null
   };
 }
 

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { Water } from "three/examples/jsm/objects/Water2.js";
 import { createKumaStudioBoot } from "./kuma-studio-boot.js";
 import {
   getSpriteFrame,
@@ -63,6 +64,7 @@ export function createThreeGame(options = {}) {
     scene: null,
     camera: null,
     clock: null,
+    water: { surface: null, boats: new Set() },
     keys: new Set(),
     actors: new Map(),
     interactables: [],
@@ -150,7 +152,9 @@ function createInitialState(config) {
     manifests: { media: null, dialogueKo: null, voices: null, sprite: {}, props: [] },
     world: {
       generatedProps: [],
-      primitiveFailovers: [...config.props]
+      primitiveFailovers: [...config.props],
+      waterSurface: "none",
+      boatMotionCount: 0
     }
   };
 }
@@ -553,13 +557,13 @@ function setupThree(runtime) {
 function buildWorld(runtime) {
   const { config, scene } = runtime;
   buildCubeTileMap(scene, config);
+  buildWaterSurface(runtime);
   addPrimitiveProps(runtime);
   loadGeneratedProps(runtime);
 }
 
 function buildCubeTileMap(scene, config) {
   const landMaterial = new THREE.MeshStandardMaterial({ color: config.colors.land, roughness: 0.78 });
-  const waterMaterial = new THREE.MeshStandardMaterial({ color: config.colors.water, roughness: 0.62 });
   const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.14 });
   const tileGeometry = new THREE.BoxGeometry(1, 1, 1);
   const edgeGeometry = new THREE.EdgesGeometry(tileGeometry);
@@ -569,11 +573,52 @@ function buildCubeTileMap(scene, config) {
       addTile(scene, tileGeometry, edgeGeometry, landMaterial, edgeMaterial, x, z, 0);
     }
   }
-  for (let x = -7; x <= 7; x += 1) {
-    for (const z of [-6, -5, 5, 6]) {
-      addTile(scene, tileGeometry, edgeGeometry, waterMaterial, edgeMaterial, x, z, -0.16);
+}
+
+function buildWaterSurface(runtime) {
+  const normalMap0 = createWaterNormalTexture(0);
+  const normalMap1 = createWaterNormalTexture(17);
+  const water = new Water(new THREE.PlaneGeometry(30, 22, 1, 1), {
+    color: runtime.config.colors.water,
+    textureWidth: 256,
+    textureHeight: 256,
+    flowDirection: new THREE.Vector2(0.58, 0.22),
+    flowSpeed: 0.045,
+    reflectivity: 0.12,
+    scale: 2.8,
+    normalMap0,
+    normalMap1
+  });
+  water.rotation.x = -Math.PI / 2;
+  water.position.y = -0.18;
+  water.userData.waterSurface = "three-water2";
+  runtime.scene.add(water);
+  runtime.water.surface = water;
+  runtime.state.world.waterSurface = "three-water2";
+}
+
+function createWaterNormalTexture(seed = 0) {
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const image = ctx.createImageData(size, size);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const i = (y * size + x) * 4;
+      const waveA = Math.sin((x + seed) * 0.32) + Math.cos((y - seed) * 0.24);
+      const waveB = Math.sin((x + y + seed) * 0.18);
+      image.data[i] = 128 + waveA * 34;
+      image.data[i + 1] = 128 + waveB * 30;
+      image.data[i + 2] = 212;
+      image.data[i + 3] = 255;
     }
   }
+  ctx.putImageData(image, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.needsUpdate = true;
+  return texture;
 }
 
 function addTile(scene, geometry, edgeGeometry, material, edgeMaterial, x, z, topY) {
@@ -610,6 +655,7 @@ function registerPrimitiveProp(runtime, id, mesh) {
   const existing = runtime.primitiveProps.get(id) || [];
   existing.push(mesh);
   runtime.primitiveProps.set(id, existing);
+  if (id === "boat") registerBoatMotion(runtime, mesh);
 }
 
 function loadGeneratedProps(runtime) {
@@ -633,6 +679,7 @@ function loadGeneratedProps(runtime) {
         normalizeGeneratedProp(mesh, placement);
         removePrimitiveProps(runtime, asset.assetName);
         runtime.scene.add(mesh);
+        if (asset.assetName === "boat") registerBoatMotion(runtime, mesh);
         runtime.interactables.push({ id: asset.assetName, name: propName(asset.assetName), object: mesh, type: "prop" });
         runtime.state.world.generatedProps.push(asset.assetName);
         runtime.state.world.primitiveFailovers = runtime.state.world.primitiveFailovers.filter((id) => id !== asset.assetName);
@@ -652,10 +699,25 @@ function removePrimitiveProps(runtime, assetName) {
   if (!primitives.length) return;
   for (const primitive of primitives) {
     runtime.scene.remove(primitive);
+    unregisterBoatMotion(runtime, primitive);
   }
   runtime.primitiveProps.delete(assetName);
   const primitiveSet = new Set(primitives);
   runtime.interactables = runtime.interactables.filter((item) => !primitiveSet.has(item.object));
+}
+
+function registerBoatMotion(runtime, object) {
+  object.userData.boatMotion = {
+    baseY: object.position.y,
+    baseRotationX: object.rotation.x,
+    baseRotationZ: object.rotation.z,
+    phase: 0.7 + seededUnit("boat", runtime.water.boats.size + 1) * Math.PI * 2
+  };
+  runtime.water.boats.add(object);
+}
+
+function unregisterBoatMotion(runtime, object) {
+  runtime.water.boats.delete(object);
 }
 
 function collectPropAssets(manifests) {
@@ -1062,8 +1124,20 @@ function tick(runtime) {
   updateActors(runtime, dt, nowMs);
   updateNearest(runtime);
   updateCampfireSound(runtime);
+  updateWaterAndBoats(runtime, nowMs / 1000);
   runtime.renderer.render(runtime.scene, runtime.camera);
   runtime.frameHandle = requestAnimationFrame(() => tick(runtime));
+}
+
+function updateWaterAndBoats(runtime, time) {
+  runtime.state.world.boatMotionCount = runtime.water.boats.size;
+  for (const boat of runtime.water.boats) {
+    const motion = boat.userData.boatMotion;
+    if (!motion) continue;
+    boat.position.y = motion.baseY + Math.sin(time * 1.2 + motion.phase) * 0.07;
+    boat.rotation.x = motion.baseRotationX + Math.sin(time * 1.65 + motion.phase) * 0.035;
+    boat.rotation.z = motion.baseRotationZ + Math.sin(time * 1.05 + motion.phase * 0.7) * 0.06;
+  }
 }
 
 function updatePlayer(runtime, dt) {

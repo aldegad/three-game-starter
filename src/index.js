@@ -35,6 +35,17 @@ export const DEFAULT_CHARACTER_IDS = [
   "shuksshuki"
 ];
 
+const PROP_SHADER_PALETTES = {
+  house: { low: 0xf6c7ad, high: 0xb59af7, split: 0.92 },
+  tree: { low: 0x8b5a2b, high: 0x48b86f, split: 0.36 },
+  boat: { low: 0x8f5a2c, high: 0xb8793f, split: 0.48 },
+  dock: { low: 0x8f5a2c, high: 0xc69358, split: 0.45 },
+  log: { low: 0x744522, high: 0xa86735, split: 0.45 },
+  flower: { low: 0x4caf6e, high: 0xffd166, split: 0.36 },
+  grass: { low: 0x2f8f55, high: 0x57c879, split: 0.45 }
+};
+const CAMPFIRE_POSITION = new THREE.Vector3(0, 0, 0);
+
 export function createThreeGame(options = {}) {
   const root = typeof options.root === "string" ? document.querySelector(options.root) : options.root;
   if (!root) throw new Error("createThreeGame requires a root element");
@@ -56,7 +67,7 @@ export function createThreeGame(options = {}) {
     actors: new Map(),
     interactables: [],
     primitiveProps: new Map(),
-    audio: { interactions: new Map() },
+    audio: { interactions: new Map(), activeVoice: null },
     frameHandle: null,
     start,
     destroy
@@ -73,6 +84,7 @@ export async function start(runtime) {
 
 export function destroy(runtime) {
   if (runtime.frameHandle) cancelAnimationFrame(runtime.frameHandle);
+  stopAllAudio(runtime);
   runtime.renderer?.dispose?.();
   runtime.root.innerHTML = "";
 }
@@ -119,12 +131,16 @@ function createInitialState(config) {
       bgmPlaying: false,
       voiceoverPlayed: false,
       interactionVoicePlayed: false,
+      footstepPlaying: false,
+      campfirePlaying: false,
       lastVoiceLanguage: null,
       lastInteractionVoiceId: null,
       lastInteractionVoiceSrc: null,
       lastInteractionVoiceError: null,
       titleBgmSource: null,
       gameBgmSource: null,
+      footstepSource: null,
+      campfireSource: null,
       usedToneFallback: false,
       failovers: []
     },
@@ -174,7 +190,9 @@ function normalizeMediaManifest(media, manifestUrl) {
     titleBgm: resolveManifestRelativeUrl(media.titleBgm, manifestUrl),
     gameBgm: resolveManifestRelativeUrl(media.gameBgm, manifestUrl),
     themeSong: resolveManifestRelativeUrl(media.themeSong, manifestUrl),
-    introCatch: resolveManifestRelativeUrl(media.introCatch, manifestUrl)
+    introCatch: resolveManifestRelativeUrl(media.introCatch, manifestUrl),
+    footstep: resolveManifestRelativeUrl(media.footstep, manifestUrl),
+    campfire: resolveManifestRelativeUrl(media.campfire, manifestUrl)
   };
 }
 
@@ -297,8 +315,10 @@ async function playVoiceover(runtime) {
   const media = state.manifests.media || {};
   const voices = state.manifests.voices || {};
   const voiceSrc = media.voiceoverJa || voices.title?.file || config.audio.voiceover;
-  runtime.audio.voiceover ||= makeAudio(voiceSrc, false, state.muted);
+  runtime.audio.voiceover ||= makeAudio(voiceSrc, { muted: state.muted, volume: 0.72 });
   try {
+    stopActiveVoice(runtime);
+    runtime.audio.activeVoice = runtime.audio.voiceover;
     await runtime.audio.voiceover?.play();
     state.audio.voiceoverPlayed = true;
     state.audio.lastVoiceLanguage = media.voiceoverLanguage || config.audio.voiceoverLanguage || "ja";
@@ -339,7 +359,9 @@ async function playInteractionVoice(runtime, id) {
   }
   const audio = getInteractionAudio(runtime, id, src);
   try {
+    stopActiveVoice(runtime);
     audio.currentTime = 0;
+    runtime.audio.activeVoice = audio;
     await audio.play();
     state.audio.interactionVoicePlayed = true;
     state.audio.lastVoiceLanguage = voice.language || voices.voiceoverLanguage || "ja";
@@ -362,18 +384,51 @@ function resolveInteractionVoice(voices, id) {
 function getInteractionAudio(runtime, id, src) {
   const existing = runtime.audio.interactions.get(id);
   if (existing && existing.src.endsWith(src)) return existing;
-  const audio = makeAudio(src, false, runtime.state.muted);
+  const audio = makeAudio(src, { muted: runtime.state.muted, volume: 0.78 });
   runtime.audio.interactions.set(id, audio);
   return audio;
 }
 
-function makeAudio(src, loop, muted) {
+function stopActiveVoice(runtime) {
+  const active = runtime.audio.activeVoice;
+  if (!active) return;
+  active.pause();
+  active.currentTime = 0;
+  runtime.audio.activeVoice = null;
+}
+
+function stopAllAudio(runtime) {
+  const seen = new Set();
+  for (const audio of Object.values(runtime.audio)) {
+    if (audio instanceof Map) {
+      for (const item of audio.values()) stopAudioElement(item, seen);
+    } else {
+      stopAudioElement(audio, seen);
+    }
+  }
+}
+
+function stopAudioElement(audio, seen) {
+  if (!audio || typeof audio.pause !== "function" || seen.has(audio)) return;
+  seen.add(audio);
+  audio.pause();
+  try {
+    audio.currentTime = 0;
+  } catch {
+    // Some browsers can reject currentTime reset before metadata is ready.
+  }
+}
+
+function makeAudio(src, loopOrOptions, mutedArg) {
   if (!src) return null;
+  const options = typeof loopOrOptions === "object"
+    ? loopOrOptions
+    : { loop: Boolean(loopOrOptions), muted: Boolean(mutedArg) };
   const audio = new Audio(src);
-  audio.loop = loop;
+  audio.loop = Boolean(options.loop);
   audio.preload = "auto";
-  audio.volume = loop ? 0.32 : 0.74;
-  audio.muted = muted;
+  audio.volume = options.volume ?? (audio.loop ? 0.32 : 0.74);
+  audio.muted = Boolean(options.muted);
   return audio;
 }
 
@@ -395,6 +450,58 @@ function toggleMute(runtime) {
 function recordAudioFallback(state, reason) {
   state.audio.usedToneFallback = true;
   if (!state.audio.failovers.includes(reason)) state.audio.failovers.push(reason);
+}
+
+function updateFootstepSound(runtime, moving) {
+  const { config, state } = runtime;
+  const media = state.manifests.media || {};
+  const src = media.footstep || config.audio.footstep;
+  state.audio.footstepSource = src || null;
+  if (!src) return;
+  runtime.audio.footstep ||= makeAudio(src, { loop: true, muted: state.muted, volume: 0.18 });
+  const audio = runtime.audio.footstep;
+  if (!audio) return;
+  if (moving) {
+    if (!state.audio.footstepPlaying) {
+      audio.play()
+        .then(() => {
+          state.audio.footstepPlaying = true;
+        })
+        .catch(() => recordAudioFallback(state, "footstep-play-blocked"));
+    }
+  } else if (state.audio.footstepPlaying) {
+    audio.pause();
+    audio.currentTime = 0;
+    state.audio.footstepPlaying = false;
+  }
+}
+
+function updateCampfireSound(runtime) {
+  const player = runtime.actors.get("sukuma") || [...runtime.actors.values()][0];
+  if (!player) return;
+  const { config, state } = runtime;
+  const media = state.manifests.media || {};
+  const src = media.campfire || config.audio.campfire;
+  state.audio.campfireSource = src || null;
+  if (!src) return;
+  runtime.audio.campfire ||= makeAudio(src, { loop: true, muted: state.muted, volume: 0.22 });
+  const audio = runtime.audio.campfire;
+  if (!audio) return;
+  const distance = player.sprite.position.distanceTo(CAMPFIRE_POSITION);
+  const inRange = distance <= 3.1;
+  audio.volume = Math.max(0.08, Math.min(0.26, 0.3 - distance * 0.055));
+  if (inRange) {
+    if (!state.audio.campfirePlaying) {
+      audio.play()
+        .then(() => {
+          state.audio.campfirePlaying = true;
+        })
+        .catch(() => recordAudioFallback(state, "campfire-play-blocked"));
+    }
+  } else if (state.audio.campfirePlaying) {
+    audio.pause();
+    state.audio.campfirePlaying = false;
+  }
 }
 
 function startGame(runtime) {
@@ -634,24 +741,33 @@ function normalizeGeneratedProp(mesh, placement) {
 }
 
 function tintGeneratedPropMaterial(mesh, id) {
-  const color = {
-    tree: 0x48b86f,
-    house: 0xf2e4b8,
-    boat: 0xa86735,
-    dock: 0xb9854d,
-    log: 0x9a6538,
-    flower: 0xffd166,
-    grass: 0x57c879
-  }[id];
-  if (!color) return;
-  const apply = (material) => {
-    if (!material) return new THREE.MeshStandardMaterial({ color, roughness: 0.82 });
-    const next = material.clone ? material.clone() : new THREE.MeshStandardMaterial({ color, roughness: 0.82 });
-    if (next.color) next.color.setHex(color);
-    if ("roughness" in next) next.roughness = Math.max(next.roughness ?? 0.6, 0.72);
-    return next;
+  const palette = PROP_SHADER_PALETTES[id];
+  if (!palette) return;
+  const material = new THREE.MeshStandardMaterial({
+    color: palette.low,
+    roughness: 0.86,
+    metalness: 0.02,
+    emissive: 0x000000
+  });
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uLowColor = { value: new THREE.Color(palette.low) };
+    shader.uniforms.uHighColor = { value: new THREE.Color(palette.high) };
+    shader.uniforms.uSplitY = { value: palette.split };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying float vWorldY;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvWorldY = (modelMatrix * vec4(transformed, 1.0)).y;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nuniform vec3 uLowColor;\nuniform vec3 uHighColor;\nuniform float uSplitY;\nvarying float vWorldY;"
+      )
+      .replace(
+        "vec4 diffuseColor = vec4( diffuse, opacity );",
+        "float propMix = smoothstep(uSplitY - 0.12, uSplitY + 0.12, vWorldY);\nvec3 propColor = mix(uLowColor, uHighColor, propMix);\nvec4 diffuseColor = vec4(propColor, opacity);"
+      );
   };
-  mesh.material = Array.isArray(mesh.material) ? mesh.material.map(apply) : apply(mesh.material);
+  material.userData.generatedPropShader = { id, ...palette };
+  mesh.material = material;
 }
 
 function buildCharacters(runtime) {
@@ -681,6 +797,7 @@ function buildCharacters(runtime) {
       state: index === 0 ? "idle" : "idle",
       frameIndex: 0,
       frameTick: 0,
+      facingX: 1,
       wanderPhase: index * 0.53
     };
     runtime.actors.set(character.id, actor);
@@ -730,31 +847,31 @@ function makeBillboardTexture(src, label, spriteInfo) {
   image.crossOrigin = "anonymous";
   image.onload = () => {
     state.loaded = true;
-    draw("idle", 0);
+    draw("idle", 0, false);
   };
   image.onerror = drawFallback;
   image.src = src;
   drawFallback();
   return state;
 
-  function draw(actorState, elapsedMs) {
+  function draw(actorState, elapsedMs, flipX = false) {
     if (!state.loaded) return;
     const frame = isAtlasSprite(spriteInfo) ? getSpriteFrame(spriteInfo, actorState, elapsedMs) : null;
-    const key = frame ? `${frame.stateName}:${frame.frameIndex}` : "static";
+    const key = frame ? `${frame.stateName}:${frame.frameIndex}:${flipX ? "L" : "R"}` : `static:${flipX ? "L" : "R"}`;
     if (key === state.lastFrameKey) return;
     state.lastFrameKey = key;
     state.lastFrame = frame;
     ctx.clearRect(0, 0, 192, 192);
     if (frame) {
-      drawFrameContained(ctx, image, frame, spriteInfo, state.frameBounds);
+      drawFrameContained(ctx, image, frame, spriteInfo, state.frameBounds, flipX);
     } else {
-      drawImageContained(ctx, image, 16, 8, 160, 168);
+      drawImageContained(ctx, image, 16, 8, 160, 168, null, flipX);
     }
     texture.needsUpdate = true;
   }
 }
 
-function drawFrameContained(ctx, image, frame, spriteInfo, boundsCache) {
+function drawFrameContained(ctx, image, frame, spriteInfo, boundsCache, flipX = false) {
   const boundsKey = frame.stateName;
   let bounds = boundsCache.get(boundsKey);
   if (!bounds) {
@@ -766,7 +883,7 @@ function drawFrameContained(ctx, image, frame, spriteInfo, boundsCache) {
     sy: frame.y + bounds.y,
     sw: bounds.width,
     sh: bounds.height
-  });
+  }, flipX);
 }
 
 function detectStateLocalAlphaBounds(frame, spriteInfo, image) {
@@ -853,7 +970,7 @@ function insetLocalBounds(frame) {
   };
 }
 
-function drawImageContained(ctx, image, dx, dy, dw, dh, source = null) {
+function drawImageContained(ctx, image, dx, dy, dw, dh, source = null, flipX = false) {
   const sx = source?.sx ?? 0;
   const sy = source?.sy ?? 0;
   const sw = source?.sw ?? image.naturalWidth ?? image.width;
@@ -863,7 +980,15 @@ function drawImageContained(ctx, image, dx, dy, dw, dh, source = null) {
   const height = sh * scale;
   const x = dx + (dw - width) / 2;
   const y = dy + (dh - height) / 2;
-  ctx.drawImage(image, sx, sy, sw, sh, x, y, width, height);
+  if (flipX) {
+    ctx.save();
+    ctx.translate(x + width / 2, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(image, sx, sy, sw, sh, -width / 2, y, width, height);
+    ctx.restore();
+  } else {
+    ctx.drawImage(image, sx, sy, sw, sh, x, y, width, height);
+  }
 }
 
 function bindInput(runtime) {
@@ -879,8 +1004,6 @@ function bindInput(runtime) {
   };
   window.addEventListener("keydown", keydown);
   window.addEventListener("keyup", keyup);
-  runtime.root.querySelector("[data-phase='game']")?.addEventListener("keydown", keydown);
-  runtime.root.querySelector("[data-phase='game']")?.addEventListener("keyup", keyup);
   window.addEventListener("resize", () => {
     runtime.camera.aspect = window.innerWidth / window.innerHeight;
     runtime.camera.updateProjectionMatrix();
@@ -893,6 +1016,7 @@ function tick(runtime) {
   updatePlayer(runtime, dt);
   updateActors(runtime, dt);
   updateNearest(runtime);
+  updateCampfireSound(runtime);
   runtime.renderer.render(runtime.scene, runtime.camera);
   runtime.frameHandle = requestAnimationFrame(() => tick(runtime));
 }
@@ -912,10 +1036,12 @@ function updatePlayer(runtime, dt) {
     const length = Math.hypot(dx, dz) || 1;
     actor.sprite.position.x += (dx / length) * speed * dt;
     actor.sprite.position.z += (dz / length) * speed * dt;
+    if (Math.abs(dx) > 0.01) actor.facingX = dx < 0 ? -1 : 1;
     actor.state = "run";
   } else {
     actor.state = "idle";
   }
+  updateFootstepSound(runtime, Boolean(moving));
   runtime.state.player.x = actor.sprite.position.x;
   runtime.state.player.z = actor.sprite.position.z;
 }
@@ -924,14 +1050,17 @@ function updateActors(runtime, dt) {
   const time = performance.now() / 1000;
   for (const actor of runtime.actors.values()) {
     if (actor.id !== "sukuma" && actor.id === "tookdaki") {
+      const previousX = actor.sprite.position.x;
       actor.sprite.position.x += Math.sin(time + actor.wanderPhase) * dt * 0.55;
       actor.sprite.position.z += Math.cos(time * 0.8 + actor.wanderPhase) * dt * 0.36;
+      const deltaX = actor.sprite.position.x - previousX;
+      if (Math.abs(deltaX) > 0.002) actor.facingX = deltaX < 0 ? -1 : 1;
       actor.state = "run";
     }
     actor.frameTick += 1;
     const maxFrame = actor.state === "run" ? 6 : 4;
     actor.frameIndex = Math.floor(actor.frameTick / 10) % maxFrame;
-    actor.billboard?.draw?.(actor.state, performance.now());
+    actor.billboard?.draw?.(actor.state, performance.now(), actor.facingX < 0);
     runtime.state.sprites[actor.id] = actorDebug(actor);
   }
 }
@@ -993,6 +1122,8 @@ function actorDebug(actor) {
     state: actor.state,
     frameIndex: actor.frameIndex,
     frameTick: actor.frameTick,
+    facingX: actor.facingX,
+    flipX: actor.facingX < 0,
     x: actor.sprite.position.x,
     z: actor.sprite.position.z,
     degradedStatic: !actor.animated,

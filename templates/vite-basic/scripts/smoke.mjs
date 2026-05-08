@@ -17,7 +17,16 @@ try {
   await page.waitForSelector("[data-phase='game']");
   await page.keyboard.down("d");
   await page.waitForTimeout(450);
+  const footstepDuringRun = await page.evaluate(() => ({
+    playing: window.__THREE_GAME_STARTER_DEBUG__.audio?.footstepPlaying,
+    source: window.__THREE_GAME_STARTER_DEBUG__.audio?.footstepSource
+  }));
   await page.keyboard.up("d");
+  const facingRight = await page.evaluate(() => window.__THREE_GAME_STARTER_DEBUG__.sprites?.sukuma?.facingX);
+  await page.keyboard.down("a");
+  await page.waitForTimeout(450);
+  await page.keyboard.up("a");
+  const facingLeft = await page.evaluate(() => window.__THREE_GAME_STARTER_DEBUG__.sprites?.sukuma?.facingX);
   await page.keyboard.press("f");
   await page.waitForTimeout(250);
   await page.screenshot({ path: "docs/qa/game-after-f.png", fullPage: true });
@@ -25,6 +34,7 @@ try {
   if (!debug || debug.phase !== "game") throw new Error("game debug state missing");
   if (debug.boot?.bgmPlaying) throw new Error("boot splash played reference BGM");
   if (!debug.player || Math.abs(debug.player.x) < 0.01) throw new Error("WASD did not move player");
+  if (!(facingRight > 0 && facingLeft < 0)) throw new Error(`sprite facing did not flip left/right: ${facingRight} -> ${facingLeft}`);
   if ((debug.characters?.visibleIds?.length || 0) !== 12) throw new Error("12 character roster missing");
   if ((debug.characters?.animatedIds?.length || 0) < 4) throw new Error("fewer than 4 animated sprite atlas characters");
   const playerSprite = debug.sprites?.sukuma || {};
@@ -47,6 +57,15 @@ try {
   }
   if (!String(debug.audio?.gameBgmSource || "").includes("/assets/generated/media/")) {
     throw new Error("game BGM did not come from generated media manifest");
+  }
+  if (!footstepDuringRun.playing || !String(footstepDuringRun.source || "").includes("/assets/generated/media/")) {
+    throw new Error("footstep SFX did not play from generated media while moving");
+  }
+  if (!String(debug.audio?.campfireSource || "").includes("/assets/generated/media/")) {
+    throw new Error("campfire SFX source did not come from generated media manifest");
+  }
+  if (debug.audio?.failovers?.length) {
+    throw new Error(`unexpected audio failovers: ${debug.audio.failovers.join(", ")}`);
   }
   console.log("[three-game-starter] smoke PASS");
 } finally {

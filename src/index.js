@@ -109,6 +109,7 @@ function normalizeConfig(options) {
     audio: options.audio || {},
     characters: options.characters || [],
     dialogue: options.dialogue || {},
+    interactions: options.interactions || {},
     manifests: options.manifests || {},
     assetBase: options.assetBase || "",
     props: options.props || ["tree", "house", "grass", "flower", "boat", "dock", "log", "campfire"],
@@ -129,6 +130,12 @@ function createInitialState(config) {
     nearestId: null,
     dialogueOpen: false,
     dialogueTargetId: null,
+    dialogueSource: null,
+    lastDialogueName: null,
+    lastDialogueText: null,
+    lastInteractionAction: null,
+    lastInteractionLink: null,
+    lastInteractionQr: null,
     lastInteraction: null,
     input: { keys: [] },
     audio: {
@@ -138,6 +145,7 @@ function createInitialState(config) {
       interactionVoicePlayed: false,
       footstepPlaying: false,
       jumpPlayed: false,
+      jumpPlayRequested: false,
       campfirePlaying: false,
       lastVoiceLanguage: null,
       lastInteractionVoiceId: null,
@@ -154,10 +162,13 @@ function createInitialState(config) {
     characters: { visibleIds: [], animatedIds: [], staticIds: [] },
     sprites: {},
     manifests: { media: null, dialogueKo: null, voices: null, sprite: {}, props: [] },
+    configInteractions: config.interactions,
     world: {
       generatedProps: [],
       primitiveFailovers: [...config.props],
       waterSurface: "none",
+      treeInstances: 0,
+      flowerInstances: 0,
       boatMotionCount: 0
     }
   };
@@ -492,6 +503,7 @@ function playJumpSound(runtime) {
   const src = media.jump || config.audio.jump;
   state.audio.jumpSource = src || null;
   if (!src) return;
+  state.audio.jumpPlayRequested = true;
   const audio = makeAudio(src, { loop: false, muted: state.muted, volume: 0.24 });
   if (!audio) return;
   runtime.audio.jump = audio;
@@ -542,10 +554,22 @@ function startGame(runtime) {
       </section>
       <button class="tgs-sound tgs-game-sound" data-sound-toggle type="button">${state.muted ? "소리 끔" : "소리 켬"}</button>
       <div class="tgs-hint" hidden>F</div>
-      <div class="tgs-dialogue" hidden><strong></strong><p></p></div>
+      <div class="tgs-dialogue" hidden><strong></strong><p></p><a class="tgs-dialogue-link" target="_blank" rel="noreferrer noopener" hidden></a></div>
+      <div class="tgs-qr-modal" data-qr-modal hidden>
+        <button class="tgs-qr-backdrop" data-qr-close type="button" aria-label="QR 닫기"></button>
+        <section class="tgs-qr-panel" role="dialog" aria-modal="true" aria-label="QR 코드">
+          <button class="tgs-qr-close" data-qr-close type="button" aria-label="QR 닫기">×</button>
+          <strong></strong>
+          <img alt="Threads QR code" />
+          <span></span>
+        </section>
+      </div>
     </main>
   `;
   root.querySelector("[data-sound-toggle]").addEventListener("click", () => toggleMute(runtime));
+  for (const close of root.querySelectorAll("[data-qr-close]")) {
+    close.addEventListener("click", () => hideQrOverlay(runtime));
+  }
   setupThree(runtime);
   root.querySelector("[data-phase='game']")?.focus();
 }
@@ -655,11 +679,21 @@ function addPrimitiveProps(runtime) {
   const placements = [
     ["tree", -4.7, -2.6],
     ["tree", 4.6, 2.6],
+    ["tree", -0.8, 3.8],
+    ["tree", 5.2, -1.2],
+    ["tree", -5.6, -0.9],
     ["house", -4.0, 1.5],
     ["boat", 4.6, -4.9],
     ["dock", 1.8, -4.2],
     ["campfire", 0, 0],
     ["flower", -5.4, 3.0],
+    ["flower", -3.4, 3.6],
+    ["flower", -1.7, 3.2],
+    ["flower", 1.7, 3.4],
+    ["flower", 3.5, 2.8],
+    ["flower", 5.1, 1.6],
+    ["flower", -5.2, -1.4],
+    ["flower", 5.2, -1.2],
     ["grass", 1.6, 2.2]
   ];
   for (const [id, x, z] of placements) {
@@ -670,6 +704,7 @@ function addPrimitiveProps(runtime) {
     registerPrimitiveProp(runtime, id, mesh);
     runtime.interactables.push({ id, name: propName(id), object: mesh, type: "prop" });
   }
+  updatePropInstanceDebug(runtime);
 }
 
 function registerPrimitiveProp(runtime, id, mesh) {
@@ -689,21 +724,25 @@ function loadGeneratedProps(runtime) {
     loader.load(
       url,
       (gltf) => {
-        const mesh = gltf.scene;
-        const placement = propPlacement(asset.assetName);
-        mesh.traverse((child) => {
-          if (child.isMesh) {
-            child.castShadow = child.receiveShadow = true;
-            tintGeneratedPropMaterial(child, asset.assetName);
-          }
-        });
-        normalizeGeneratedProp(mesh, placement);
         removePrimitiveProps(runtime, asset.assetName);
-        runtime.scene.add(mesh);
-        if (asset.assetName === "boat") registerBoatMotion(runtime, mesh);
-        runtime.interactables.push({ id: asset.assetName, name: propName(asset.assetName), object: mesh, type: "prop" });
-        runtime.state.world.generatedProps.push(asset.assetName);
+        for (const [index, placement] of propPlacements(asset.assetName).entries()) {
+          const mesh = index === 0 ? gltf.scene : gltf.scene.clone(true);
+          mesh.traverse((child) => {
+            if (child.isMesh) {
+              child.castShadow = child.receiveShadow = true;
+              tintGeneratedPropMaterial(child, asset.assetName);
+            }
+          });
+          normalizeGeneratedProp(mesh, placement);
+          runtime.scene.add(mesh);
+          if (asset.assetName === "boat") registerBoatMotion(runtime, mesh);
+          runtime.interactables.push({ id: asset.assetName, name: propName(asset.assetName), object: mesh, type: "prop" });
+        }
+        if (!runtime.state.world.generatedProps.includes(asset.assetName)) {
+          runtime.state.world.generatedProps.push(asset.assetName);
+        }
         runtime.state.world.primitiveFailovers = runtime.state.world.primitiveFailovers.filter((id) => id !== asset.assetName);
+        updatePropInstanceDebug(runtime);
       },
       undefined,
       () => {
@@ -725,6 +764,18 @@ function removePrimitiveProps(runtime, assetName) {
   runtime.primitiveProps.delete(assetName);
   const primitiveSet = new Set(primitives);
   runtime.interactables = runtime.interactables.filter((item) => !primitiveSet.has(item.object));
+  updatePropInstanceDebug(runtime);
+}
+
+function updatePropInstanceDebug(runtime) {
+  let treeInstances = 0;
+  let flowerInstances = 0;
+  for (const item of runtime.interactables) {
+    if (item.id === "tree") treeInstances += 1;
+    if (item.id === "flower") flowerInstances += 1;
+  }
+  runtime.state.world.treeInstances = treeInstances;
+  runtime.state.world.flowerInstances = flowerInstances;
 }
 
 function registerBoatMotion(runtime, object) {
@@ -763,7 +814,11 @@ function collectPropAssets(manifests) {
 }
 
 function propPlacement(id) {
-  return {
+  return propPlacements(id)[0];
+}
+
+function propPlacements(id) {
+  const placements = {
     tree: { x: -4.7, z: -2.6, y: 0, height: 1.85, footprint: 1.45 },
     house: { x: -4.0, z: 1.5, y: 0, height: 1.75, footprint: 1.9 },
     boat: { x: 4.6, z: -5.0, y: -0.08, height: 0.7, footprint: 1.65, rotationY: -0.25 },
@@ -772,7 +827,29 @@ function propPlacement(id) {
     flower: { x: -5.4, z: 3.0, y: 0, height: 0.55, footprint: 0.55 },
     grass: { x: 1.6, z: 2.2, y: 0, height: 0.36, footprint: 0.5 },
     campfire: { x: 0, z: 0, y: 0, height: 0.9 }
-  }[id] || { x: 0, z: 0, y: 0, height: 0.8 };
+  };
+  if (id === "tree") {
+    return [
+      placements.tree,
+      { ...placements.tree, x: 4.6, z: 2.6, rotationY: 0.5 },
+      { ...placements.tree, x: -0.8, z: 3.8, height: 1.9, rotationY: -0.35 },
+      { ...placements.tree, x: 5.2, z: -1.2, height: 1.7, rotationY: 1.1 },
+      { ...placements.tree, x: -5.6, z: -0.9, height: 1.8, rotationY: -1.0 }
+    ];
+  }
+  if (id === "flower") {
+    return [
+      placements.flower,
+      { ...placements.flower, x: -3.4, z: 3.6 },
+      { ...placements.flower, x: -1.7, z: 3.2 },
+      { ...placements.flower, x: 1.7, z: 3.4 },
+      { ...placements.flower, x: 3.5, z: 2.8 },
+      { ...placements.flower, x: 5.1, z: 1.6 },
+      { ...placements.flower, x: -5.2, z: -1.4 },
+      { ...placements.flower, x: 5.2, z: -1.2 }
+    ];
+  }
+  return [placements[id] || { x: 0, z: 0, y: 0, height: 0.8 }];
 }
 
 function makePropMesh(id) {
@@ -1371,9 +1448,16 @@ function updateNearest(runtime) {
 function interact(runtime) {
   const nearest = runtime.interactables.find((item) => item.id === runtime.state.nearestId);
   if (!nearest) return;
-  const [name, text] = resolveDialogue(runtime, nearest);
+  const action = resolveInteraction(runtime, nearest);
+  const { name, text, source } = resolveDialogue(runtime, nearest, action);
   runtime.state.dialogueOpen = true;
   runtime.state.dialogueTargetId = nearest.id;
+  runtime.state.dialogueSource = source;
+  runtime.state.lastDialogueName = name;
+  runtime.state.lastDialogueText = text;
+  runtime.state.lastInteractionAction = action?.url ? "link" : "dialogue";
+  runtime.state.lastInteractionLink = action?.url || null;
+  runtime.state.lastInteractionQr = action?.qrCode || null;
   runtime.state.lastInteraction = nearest.id;
   const actor = runtime.actors.get(nearest.id);
   if (actor) {
@@ -1387,12 +1471,23 @@ function interact(runtime) {
     box.hidden = false;
     box.querySelector("strong").textContent = name;
     box.querySelector("p").textContent = text;
+    const link = box.querySelector(".tgs-dialogue-link");
+    if (link) {
+      link.hidden = !action?.url;
+      link.href = action?.url || "#";
+      link.textContent = action?.label ? `${action.label} 열기` : "링크 열기";
+    }
   }
+  updateQrOverlay(runtime, action);
 }
 
 function closeDialogue(runtime) {
   runtime.state.dialogueOpen = false;
   runtime.state.dialogueTargetId = null;
+  runtime.state.dialogueSource = null;
+  runtime.state.lastInteractionAction = null;
+  runtime.state.lastInteractionLink = null;
+  runtime.state.lastInteractionQr = null;
   for (const actor of runtime.actors.values()) {
     if (actor.state === "talk") {
       actor.talkUntil = 0;
@@ -1401,15 +1496,56 @@ function closeDialogue(runtime) {
     }
   }
   const box = runtime.root.querySelector(".tgs-dialogue");
-  if (box) box.hidden = true;
+  if (box) {
+    box.hidden = true;
+    const link = box.querySelector(".tgs-dialogue-link");
+    if (link) link.hidden = true;
+  }
+  hideQrOverlay(runtime);
 }
 
-function resolveDialogue(runtime, item) {
-  const dialogue = runtime.state.manifests.dialogueKo?.[item.id] || runtime.config.dialogue[item.id];
-  if (Array.isArray(dialogue)) return [dialogue[0] || item.name, dialogue[1] || ""];
-  if (dialogue?.name || dialogue?.text) return [dialogue.name || item.name, dialogue.text || ""];
-  if (item.type === "prop") return [item.name, `${item.name}도 generated asset과 runtime failover를 분리해서 보고합니다.`];
-  return [item.name, "dispatch가 연결되면 나는 바로 대화할 수 있어."];
+function updateQrOverlay(runtime, action) {
+  const modal = runtime.root.querySelector("[data-qr-modal]");
+  if (!modal) return;
+  const qrCode = action?.qrCode || null;
+  if (!qrCode) {
+    hideQrOverlay(runtime);
+    return;
+  }
+  const img = modal.querySelector("img");
+  const title = modal.querySelector("strong");
+  const caption = modal.querySelector("span");
+  if (img) {
+    img.src = qrCode;
+    img.alt = action?.qrAlt || `${action?.label || "link"} QR code`;
+  }
+  if (title) title.textContent = action?.qrTitle || action?.label || "QR 코드";
+  if (caption) caption.textContent = action?.qrCaption || action?.url || "";
+  modal.hidden = false;
+  runtime.state.lastInteractionQr = qrCode;
+}
+
+function hideQrOverlay(runtime) {
+  const modal = runtime.root.querySelector("[data-qr-modal]");
+  if (modal) modal.hidden = true;
+}
+
+function resolveInteraction(runtime, item) {
+  return runtime.config.interactions?.[item.id] || null;
+}
+
+function resolveDialogue(runtime, item, action = null) {
+  const generated = runtime.state.manifests.dialogueKo?.[item.id];
+  const fallback = runtime.config.dialogue[item.id];
+  const dialogue = generated || fallback;
+  const source = generated ? "generated" : fallback ? "config-fallback" : "built-in-fallback";
+  if (action?.text || action?.name) {
+    return { name: action.name || item.name, text: action.text || "", source: action.source || "interaction-link" };
+  }
+  if (Array.isArray(dialogue)) return { name: dialogue[0] || item.name, text: dialogue[1] || "", source };
+  if (dialogue?.name || dialogue?.text) return { name: dialogue.name || item.name, text: dialogue.text || "", source };
+  if (item.type === "prop") return { name: item.name, text: `${item.name}도 generated asset과 runtime failover를 분리해서 보고합니다.`, source };
+  return { name: item.name, text: "dispatch가 연결되면 나는 바로 대화할 수 있어.", source };
 }
 
 function actorDebug(actor) {

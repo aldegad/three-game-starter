@@ -33,13 +33,14 @@ try {
     effects: window.__THREE_GAME_STARTER_DEBUG__.player?.jumpEffectCount || 0
   }));
   await page.keyboard.press("Space");
-  await page.waitForTimeout(160);
+  await page.waitForTimeout(360);
   const jumpDuring = await page.evaluate(() => ({
     y: window.__THREE_GAME_STARTER_DEBUG__.player?.y || 0,
     jumping: window.__THREE_GAME_STARTER_DEBUG__.player?.jumping,
     count: window.__THREE_GAME_STARTER_DEBUG__.player?.jumpCount || 0,
     effects: window.__THREE_GAME_STARTER_DEBUG__.player?.jumpEffectCount || 0,
     played: window.__THREE_GAME_STARTER_DEBUG__.audio?.jumpPlayed,
+    requested: window.__THREE_GAME_STARTER_DEBUG__.audio?.jumpPlayRequested,
     source: window.__THREE_GAME_STARTER_DEBUG__.audio?.jumpSource
   }));
   await page.keyboard.press("f");
@@ -66,11 +67,33 @@ try {
     throw new Error(`sprite atlas frame is not 256x256: ${JSON.stringify(playerSprite.frame)}`);
   }
   if ((debug.world?.generatedProps?.length || 0) < 3) throw new Error("fewer than 3 generated GLB props loaded");
+  if ((debug.world?.treeInstances || 0) < 5) throw new Error(`fewer than 5 tree instances: ${debug.world?.treeInstances || 0}`);
+  if ((debug.world?.flowerInstances || 0) < 8) throw new Error(`fewer than 8 flower instances: ${debug.world?.flowerInstances || 0}`);
+  const linkTargets = await page.evaluate(() => ({
+    house: window.__THREE_GAME_STARTER_DEBUG__.configInteractions?.house?.url,
+    flower: window.__THREE_GAME_STARTER_DEBUG__.configInteractions?.flower?.url,
+    boat: window.__THREE_GAME_STARTER_DEBUG__.configInteractions?.boat?.url,
+    campfire: window.__THREE_GAME_STARTER_DEBUG__.configInteractions?.campfire?.url,
+    campfireQr: window.__THREE_GAME_STARTER_DEBUG__.configInteractions?.campfire?.qrCode
+  }));
+  if (linkTargets.house !== "https://kumastudio.app/") throw new Error("house interaction link missing");
+  if (linkTargets.flower !== "https://bori-farm.kumastudio.app/") throw new Error("flower interaction link missing");
+  if (linkTargets.boat !== "https://sailing-sim-rpg.kumastudio.app/") throw new Error("boat interaction link missing");
+  if (linkTargets.campfire !== "https://www.threads.com/@darkest_alex") throw new Error("campfire interaction link missing");
+  if (!String(linkTargets.campfireQr || "").includes("/assets/starter/threads-darkest-alex-qr.svg")) {
+    throw new Error("campfire Threads QR asset missing");
+  }
   if (!debug.audio?.voiceoverPlayed || debug.audio?.lastVoiceLanguage !== "ja") {
     throw new Error("Japanese title voiceover was not played");
   }
   if (!debug.audio?.interactionVoicePlayed) throw new Error("F interaction voice was not played");
   if (postTalkState === "talk") throw new Error(`interaction target did not leave talk state: ${interactionTarget}`);
+  if (debug.dialogueSource !== "generated") {
+    throw new Error(`F interaction dialogue did not use generated dialogue-ko.json: ${debug.dialogueSource}`);
+  }
+  if (!debug.lastDialogueText || debug.lastDialogueText.includes("dispatch가 연결되면")) {
+    throw new Error(`F interaction dialogue text looks like fallback: ${debug.lastDialogueText || ""}`);
+  }
   if (!String(debug.audio?.lastInteractionVoiceSrc || "").includes("/assets/generated/voices/interactions/")) {
     throw new Error("F interaction voice did not use generated interaction mp3");
   }

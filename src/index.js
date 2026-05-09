@@ -71,6 +71,7 @@ export function createThreeGame(options = {}) {
     interactables: [],
     primitiveProps: new Map(),
     audio: { interactions: new Map(), activeVoice: null },
+    effects: [],
     frameHandle: null,
     start,
     destroy
@@ -124,7 +125,7 @@ function createInitialState(config) {
   return {
     phase: "boot",
     muted: localStorage.getItem("three-game-starter-muted") === "1",
-    player: { x: 0, z: 0 },
+    player: { x: 0, z: 0, y: 0, jumping: false, jumpCount: 0, jumpEffectCount: 0 },
     nearestId: null,
     dialogueOpen: false,
     dialogueTargetId: null,
@@ -136,6 +137,7 @@ function createInitialState(config) {
       voiceoverPlayed: false,
       interactionVoicePlayed: false,
       footstepPlaying: false,
+      jumpPlayed: false,
       campfirePlaying: false,
       lastVoiceLanguage: null,
       lastInteractionVoiceId: null,
@@ -144,6 +146,7 @@ function createInitialState(config) {
       titleBgmSource: null,
       gameBgmSource: null,
       footstepSource: null,
+      jumpSource: null,
       campfireSource: null,
       usedToneFallback: false,
       failovers: []
@@ -198,6 +201,7 @@ function normalizeMediaManifest(media, manifestUrl) {
     themeSong: resolveManifestRelativeUrl(media.themeSong, manifestUrl),
     introCatch: resolveManifestRelativeUrl(media.introCatch, manifestUrl),
     footstep: resolveManifestRelativeUrl(media.footstep, manifestUrl),
+    jump: resolveManifestRelativeUrl(media.jump, manifestUrl),
     campfire: resolveManifestRelativeUrl(media.campfire, manifestUrl)
   };
 }
@@ -482,6 +486,22 @@ function updateFootstepSound(runtime, moving) {
   }
 }
 
+function playJumpSound(runtime) {
+  const { config, state } = runtime;
+  const media = state.manifests.media || {};
+  const src = media.jump || config.audio.jump;
+  state.audio.jumpSource = src || null;
+  if (!src) return;
+  const audio = makeAudio(src, { loop: false, muted: state.muted, volume: 0.24 });
+  if (!audio) return;
+  runtime.audio.jump = audio;
+  audio.play()
+    .then(() => {
+      state.audio.jumpPlayed = true;
+    })
+    .catch(() => recordAudioFallback(state, "jump-play-blocked"));
+}
+
 function updateCampfireSound(runtime) {
   const player = runtime.actors.get("sukuma") || [...runtime.actors.values()][0];
   if (!player) return;
@@ -517,7 +537,7 @@ function startGame(runtime) {
     <main class="tgs-game" data-phase="game" tabindex="0">
       <div class="tgs-canvas"></div>
       <section class="tgs-hud">
-        <strong>WASD 이동 / F 상호작용</strong>
+        <strong>WASD 이동 / Space 점프 / F 상호작용</strong>
         <span>${escapeHtml(runtime.config.cta)}</span>
       </section>
       <button class="tgs-sound tgs-game-sound" data-sound-toggle type="button">${state.muted ? "소리 끔" : "소리 켬"}</button>
@@ -1103,6 +1123,10 @@ function bindInput(runtime) {
     runtime.keys.add(event.key.toLowerCase());
     runtime.state.input.keys = [...runtime.keys];
     if (event.key.toLowerCase() === "f") interact(runtime);
+    if (event.code === "Space") {
+      event.preventDefault();
+      triggerPlayerJump(runtime);
+    }
     if (event.key === "Escape") closeDialogue(runtime);
   };
   const keyup = (event) => {
@@ -1123,6 +1147,7 @@ function tick(runtime) {
   const dt = Math.min(runtime.clock.getDelta(), 0.05);
   updatePlayer(runtime, dt);
   updateActors(runtime, dt, nowMs);
+  updateJumpEffects(runtime, dt);
   updateNearest(runtime);
   updateCampfireSound(runtime);
   updateWaterAndBoats(runtime, nowMs / 1000);
@@ -1144,6 +1169,7 @@ function updateWaterAndBoats(runtime, time) {
 function updatePlayer(runtime, dt) {
   const actor = runtime.actors.get("sukuma") || [...runtime.actors.values()][0];
   if (!actor) return;
+  const now = performance.now();
   const speed = 3.2;
   let dx = 0;
   let dz = 0;
@@ -1161,9 +1187,68 @@ function updatePlayer(runtime, dt) {
   } else {
     actor.state = "idle";
   }
+  const jumping = actor.jumpUntil && now < actor.jumpUntil;
+  if (jumping) {
+    const progress = 1 - ((actor.jumpUntil - now) / actor.jumpDuration);
+    actor.sprite.position.y = actor.baseY + Math.sin(Math.max(0, Math.min(1, progress)) * Math.PI) * 0.58;
+    actor.state = "jump";
+  } else {
+    actor.jumpUntil = 0;
+    actor.sprite.position.y = actor.baseY;
+  }
   updateFootstepSound(runtime, Boolean(moving));
   runtime.state.player.x = actor.sprite.position.x;
   runtime.state.player.z = actor.sprite.position.z;
+  runtime.state.player.y = actor.sprite.position.y;
+  runtime.state.player.jumping = Boolean(jumping);
+}
+
+function triggerPlayerJump(runtime) {
+  if (runtime.state.phase !== "game") return;
+  const actor = runtime.actors.get("sukuma") || [...runtime.actors.values()][0];
+  if (!actor) return;
+  const now = performance.now();
+  if (actor.jumpUntil && now < actor.jumpUntil - 160) return;
+  actor.jumpDuration = 620;
+  actor.jumpUntil = now + actor.jumpDuration;
+  actor.state = "jump";
+  runtime.state.player.jumpCount += 1;
+  spawnJumpEffect(runtime, actor.sprite.position);
+  playJumpSound(runtime);
+}
+
+function spawnJumpEffect(runtime, position) {
+  const geometry = new THREE.RingGeometry(0.18, 0.34, 24);
+  const material = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.5,
+    depthWrite: false
+  });
+  const ring = new THREE.Mesh(geometry, material);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(position.x, 0.08, position.z);
+  ring.userData.life = 0;
+  ring.userData.maxLife = 0.42;
+  runtime.scene.add(ring);
+  runtime.effects.push(ring);
+  runtime.state.player.jumpEffectCount += 1;
+}
+
+function updateJumpEffects(runtime, dt) {
+  runtime.effects = runtime.effects.filter((effect) => {
+    effect.userData.life += dt;
+    const progress = Math.min(1, effect.userData.life / effect.userData.maxLife);
+    effect.scale.setScalar(1 + progress * 1.7);
+    effect.material.opacity = Math.max(0, 0.5 * (1 - progress));
+    if (progress >= 1) {
+      runtime.scene.remove(effect);
+      effect.geometry?.dispose?.();
+      effect.material?.dispose?.();
+      return false;
+    }
+    return true;
+  });
 }
 
 function updateActors(runtime, dt, nowMs) {

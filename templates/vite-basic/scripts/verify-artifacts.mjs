@@ -52,6 +52,7 @@ if (!media) {
   requireExisting(resolveManifestPath(media.themeSong, "assets/generated/media/manifest.json"), "media:themeSong");
   requireExisting(resolveManifestPath(media.introCatch, "assets/generated/media/manifest.json"), "media:introCatch");
   requireExisting(resolveManifestPath(media.footstep, "assets/generated/media/manifest.json"), "media:footstep");
+  requireExisting(resolveManifestPath(media.jump, "assets/generated/media/manifest.json"), "media:jump");
   requireExisting(resolveManifestPath(media.campfire, "assets/generated/media/manifest.json"), "media:campfire");
   if (media.voiceoverLanguage !== "ja") failures.push("media:voiceoverLanguage-not-ja");
 }

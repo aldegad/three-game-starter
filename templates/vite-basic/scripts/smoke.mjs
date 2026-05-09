@@ -28,6 +28,20 @@ try {
   await page.waitForTimeout(450);
   await page.keyboard.up("a");
   const facingLeft = await page.evaluate(() => window.__THREE_GAME_STARTER_DEBUG__.sprites?.sukuma?.facingX);
+  const jumpBefore = await page.evaluate(() => ({
+    count: window.__THREE_GAME_STARTER_DEBUG__.player?.jumpCount || 0,
+    effects: window.__THREE_GAME_STARTER_DEBUG__.player?.jumpEffectCount || 0
+  }));
+  await page.keyboard.press("Space");
+  await page.waitForTimeout(160);
+  const jumpDuring = await page.evaluate(() => ({
+    y: window.__THREE_GAME_STARTER_DEBUG__.player?.y || 0,
+    jumping: window.__THREE_GAME_STARTER_DEBUG__.player?.jumping,
+    count: window.__THREE_GAME_STARTER_DEBUG__.player?.jumpCount || 0,
+    effects: window.__THREE_GAME_STARTER_DEBUG__.player?.jumpEffectCount || 0,
+    played: window.__THREE_GAME_STARTER_DEBUG__.audio?.jumpPlayed,
+    source: window.__THREE_GAME_STARTER_DEBUG__.audio?.jumpSource
+  }));
   await page.keyboard.press("f");
   await page.waitForTimeout(250);
   const interactionTarget = await page.evaluate(() => window.__THREE_GAME_STARTER_DEBUG__.lastInteraction);
@@ -39,6 +53,9 @@ try {
   if (debug.boot?.bgmPlaying) throw new Error("boot splash played reference BGM");
   if (!debug.player || Math.abs(debug.player.x) < 0.01) throw new Error("WASD did not move player");
   if (!(facingRight > 0 && facingLeft < 0)) throw new Error(`sprite facing did not flip left/right: ${facingRight} -> ${facingLeft}`);
+  if (jumpDuring.count <= jumpBefore.count || jumpDuring.effects <= jumpBefore.effects || !jumpDuring.jumping || jumpDuring.y <= 1.06) {
+    throw new Error(`Space jump did not move/effect: ${JSON.stringify(jumpDuring)}`);
+  }
   if ((debug.characters?.visibleIds?.length || 0) !== 12) throw new Error("12 character roster missing");
   if ((debug.characters?.animatedIds?.length || 0) < 4) throw new Error("fewer than 4 animated sprite atlas characters");
   const playerSprite = debug.sprites?.sukuma || {};
@@ -65,6 +82,9 @@ try {
   }
   if (!footstepDuringRun.playing || !String(footstepDuringRun.source || "").includes("/assets/generated/media/")) {
     throw new Error("footstep SFX did not play from generated media while moving");
+  }
+  if (!String(jumpDuring.source || "").includes("/assets/generated/media/")) {
+    throw new Error("jump SFX source did not come from generated media manifest");
   }
   if (!String(debug.audio?.campfireSource || "").includes("/assets/generated/media/")) {
     throw new Error("campfire SFX source did not come from generated media manifest");

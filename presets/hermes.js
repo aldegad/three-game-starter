@@ -16,6 +16,7 @@ export function createHermesPreset({ base = "" } = {}) {
       gameBgm: asset("/assets/generated/media/game-bgm.mp3"),
       click: asset("/assets/reused/audio/se-click.mp3"),
       footstep: asset("/assets/generated/media/footstep-soft-grass.mp3"),
+      jump: asset("/assets/generated/media/jump-soft-pop.mp3"),
       campfire: asset("/assets/generated/media/campfire-loop.mp3"),
       voiceover: asset("/assets/generated/voices/title/voiceover-ja.mp3"),
       voiceoverLanguage: "ja"

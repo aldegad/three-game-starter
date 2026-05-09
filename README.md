@@ -6,11 +6,11 @@ It owns the repeated code path that kept slowing Hermes runs:
 
 - Kuma Studio boot screen component with shared logo/background, light sweep, click-to-unlock audio, and phase transition.
 - Title screen, sound toggle, Start flow, and debug state.
-- Three.js island scene, WASD player movement, F interaction, dialogue box, primitive prop survival layer.
+- Three.js island scene, WASD player movement, Space jump with landing effect, F interaction, dialogue box, primitive prop survival layer.
 - Sprite billboard runtime that consumes `sprite-sheet-alpha.png` atlas manifests when present and marks static fallback as degraded.
 - Sprite left/right facing support: the runtime mirrors run/idle/talk billboards from `facingX` so workers do not need separate left-facing sheets for a timed demo.
 - Tripo GLB prop loading from shard manifests, with primitive props only as observable failover and starter-owned stylized material dressing for untextured `live-prop` GLBs.
-- SoundMaster-style audio ownership: one active voice at a time, generated title/game BGM, generated footstep loop while moving, and generated campfire loop near the central campfire.
+- SoundMaster-style audio ownership: one active voice at a time, generated title/game BGM, generated footstep loop while moving, generated jump pop on Space, and generated campfire loop near the central campfire.
 - Vite template plus `verify:artifacts` / `verify:all` script contract, including Playwright screenshots and video output.
 
 Hermes is a preset, not the core. Other games can reuse the boot component and runtime while replacing character manifests, dialogue, props, and copy.
@@ -24,4 +24,4 @@ npm install
 npm run dev -- --port 5173
 ```
 
-In live dispatch, workers should import this pack and provide config/assets. They should not rewrite the boot flow, WASD/F loop, sprite frame loop, sound toggle/SoundMaster, generated SFX hooks, or Tripo GLB loader from scratch.
+In live dispatch, workers should import this pack and provide config/assets. They should not rewrite the boot flow, WASD/Space/F loop, sprite frame loop, sound toggle/SoundMaster, generated SFX hooks, Water2 sea preset, or Tripo GLB loader from scratch.

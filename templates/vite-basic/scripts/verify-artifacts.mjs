@@ -20,6 +20,20 @@ const characterIds = [
 ];
 const requiredProps = ["tree", "house", "grass", "flower", "boat", "dock", "log", "campfire"];
 const requiredAnimatedSprites = ["sukuma"];
+const expectedSourceBasenames = {
+  sukuma: "sukuma.png",
+  howl: "howl.jpg",
+  tookdaki: "ttukddak.jpg",
+  darami: "darami.jpg",
+  saemi: "saemi.jpg",
+  koon: "koon.jpg",
+  bamdori: "bamdori.jpg",
+  kongkongi: "kongkong.jpg",
+  buri: "buri.jpg",
+  lumi: "lumi.jpg",
+  moongchi: "mungchi.jpg",
+  shuksshuki: "shuksshuki.jpg"
+};
 const failures = [];
 
 const runtimeRequired = ["index.html", "package.json", "src/main.js"];
@@ -79,6 +93,11 @@ for (const id of characterIds) {
     manifest.baseSource;
   if (!gameInput || !exists(path.posix.join(path.posix.dirname(manifestPath), gameInput))) {
     failures.push(`sprite:${id}:game-input-missing`);
+  }
+  const expectedSource = expectedSourceBasenames[id];
+  const sourceOrigin = manifest.source_image_origin || manifest.sourceImageOrigin || "";
+  if (!sourceOrigin || !sourceOrigin.endsWith(expectedSource)) {
+    failures.push(`sprite:${id}:source-origin-mismatch:${sourceOrigin || "<missing>"}:expected-${expectedSource}`);
   }
   const sheet = manifest.sprite_sheet_alpha || manifest.spriteSheetAlpha;
   const sheetPath = sheet ? path.posix.join(path.posix.dirname(manifestPath), sheet) : null;

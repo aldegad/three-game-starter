@@ -29,9 +29,11 @@ export function createHermesPreset({ base = "" } = {}) {
       dialogueKo: asset("/assets/generated/dialogue/dialogue-ko.json"),
       voices: asset("/assets/generated/voices/manifest.json"),
       props: [
+        asset("/assets/generated/props/manifest.json"),
         asset("/assets/generated/props/tripo/manifest-shard-a.json"),
         asset("/assets/generated/props/tripo/manifest-shard-b.json"),
-        asset("/assets/generated/props/tripo/manifest-shard-c.json")
+        asset("/assets/generated/props/tripo/manifest-shard-c.json"),
+        asset("/assets/generated/props/tripo/manifest-shard-d.json")
       ]
     }
   };

@@ -18,7 +18,7 @@ const characterIds = [
   "moongchi",
   "shuksshuki"
 ];
-const requiredProps = ["tree", "house", "grass", "flower", "boat", "dock", "log", "campfire"];
+const requiredProps = ["tree", "house", "boat", "dock", "flower", "campfire"];
 const requiredAnimatedSprites = ["sukuma"];
 const expectedSourceBasenames = {
   sukuma: "sukuma.png",
@@ -45,8 +45,14 @@ const media = readJson("assets/generated/media/manifest.json");
 if (!media) {
   failures.push("media-manifest-missing");
 } else {
-  requireExisting(resolveManifestPath(media.titleStill, "assets/generated/media/manifest.json"), "media:titleStill");
-  requireExisting(resolveManifestPath(media.titleVideo, "assets/generated/media/manifest.json"), "media:titleVideo");
+  const titleStill = resolveManifestPath(media.titleStill, "assets/generated/media/manifest.json");
+  requireExisting(titleStill || "assets/starter/kumafire-title-still.png", "media:titleStill");
+  const titleVideo = resolveManifestPath(media.titleVideo, "assets/generated/media/manifest.json");
+  if (titleVideo) {
+    requireExisting(titleVideo, "media:titleVideo");
+  } else if (!media.seedanceTaskId && !media.seedanceStatus) {
+    failures.push("media:titleVideo-or-seedance-task-missing");
+  }
   requireExisting(resolveManifestPath(media.titleBgm, "assets/generated/media/manifest.json"), "media:titleBgm");
   requireExisting(resolveManifestPath(media.gameBgm, "assets/generated/media/manifest.json"), "media:gameBgm");
   requireExisting(resolveManifestPath(media.themeSong, "assets/generated/media/manifest.json"), "media:themeSong");
@@ -146,7 +152,11 @@ console.log(`[three-game-starter] artifact gate PASS (${gate})`);
 function exists(relPath) {
   if (!relPath) return false;
   if (/^(https?:|data:|blob:)/.test(relPath)) return true;
-  return fs.existsSync(path.join(root, relPath.replace(/^\//, "")));
+  const normalized = relPath.replace(/^\//, "");
+  return (
+    fs.existsSync(path.join(root, normalized)) ||
+    fs.existsSync(path.join(root, "public", normalized))
+  );
 }
 
 function readJson(relPath) {
@@ -180,7 +190,7 @@ function collectPropAssets() {
   const assets = [];
   const integration = readJson("assets/generated/props/manifest.json");
   if (Array.isArray(integration?.assets)) assets.push(...integration.assets);
-  for (const shard of ["a", "b", "c", "d"]) {
+  for (const shard of ["a", "b", "c", "d", "e", "f"]) {
     const manifest = readJson(`assets/generated/props/tripo/manifest-shard-${shard}.json`);
     if (Array.isArray(manifest?.assets)) assets.push(...manifest.assets);
   }

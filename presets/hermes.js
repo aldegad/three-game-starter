@@ -1,5 +1,7 @@
 export function createHermesPreset({ base = "" } = {}) {
   const asset = (path) => `${base}${path}`;
+  const starterAsset = (path) => `${base}${path}`;
+  const kumafireTitleStill = starterAsset("/assets/starter/kumafire-title-still.png");
   return {
     title: "KUMA STUDIO",
     subtitle: "dispatch fanout가 게임 월드까지 이어지는 라이브",
@@ -8,7 +10,7 @@ export function createHermesPreset({ base = "" } = {}) {
     compatDebugKey: "__HERMES_DEBUG__",
     boot: {
       logo: asset("/assets/reused/boot/sukuma-logo.webp"),
-      background: asset("/assets/reused/boot/hero-bg-forest.webp"),
+      background: kumafireTitleStill,
       clickLabel: "CLICK SCREEN"
     },
     audio: {
@@ -22,7 +24,7 @@ export function createHermesPreset({ base = "" } = {}) {
       voiceoverLanguage: "ja"
     },
     titleMedia: {
-      still: asset("/assets/generated/media/kuma-studio-title-still.png"),
+      still: kumafireTitleStill,
       video: asset("/assets/generated/media/kuma-studio-title.mp4")
     },
     manifests: {
@@ -34,7 +36,9 @@ export function createHermesPreset({ base = "" } = {}) {
         asset("/assets/generated/props/tripo/manifest-shard-a.json"),
         asset("/assets/generated/props/tripo/manifest-shard-b.json"),
         asset("/assets/generated/props/tripo/manifest-shard-c.json"),
-        asset("/assets/generated/props/tripo/manifest-shard-d.json")
+        asset("/assets/generated/props/tripo/manifest-shard-d.json"),
+        asset("/assets/generated/props/tripo/manifest-shard-e.json"),
+        asset("/assets/generated/props/tripo/manifest-shard-f.json")
       ]
     }
   };

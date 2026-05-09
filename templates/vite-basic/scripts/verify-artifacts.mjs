@@ -19,6 +19,7 @@ const characterIds = [
   "shuksshuki"
 ];
 const requiredProps = ["tree", "house", "grass", "flower", "boat", "dock", "log", "campfire"];
+const requiredAnimatedSprites = ["sukuma"];
 const failures = [];
 
 const runtimeRequired = ["index.html", "package.json", "src/main.js"];
@@ -59,6 +60,7 @@ for (const voice of interactionVoices) {
 
 let animatedSpriteCount = 0;
 let staticSpriteCount = 0;
+const animatedSpriteIds = [];
 for (const id of characterIds) {
   const manifestPath = `assets/generated/sprites/${id}/manifest.json`;
   const manifest = readJson(manifestPath);
@@ -86,6 +88,7 @@ for (const id of characterIds) {
   const reportStrictOk = isStrictSpriteReport(report);
   if (isAnimated && exists(sheetPath) && reportStrictOk) {
     animatedSpriteCount += 1;
+    animatedSpriteIds.push(id);
   } else {
     if (isAnimated && !exists(sheetPath)) failures.push(`sprite:${id}:sheet-missing`);
     if (isAnimated && !reportPath) failures.push(`sprite:${id}:validator-report-missing`);
@@ -96,6 +99,9 @@ for (const id of characterIds) {
   }
 }
 if (animatedSpriteCount < 4) failures.push(`sprites:animated-count-${animatedSpriteCount}/4`);
+for (const id of requiredAnimatedSprites) {
+  if (!animatedSpriteIds.includes(id)) failures.push(`sprite:${id}:required-player-atlas-missing`);
+}
 
 const propAssets = collectPropAssets();
 const observableProps = new Set();
@@ -204,6 +210,7 @@ function writeReport() {
     `- gate: ${gate}`,
     `- status: ${failures.length ? "FAIL" : "PASS"}`,
     `- animatedSprites: ${animatedSpriteCount}/12`,
+    `- animatedSpriteIds: ${animatedSpriteIds.join(", ") || "none"}`,
     `- staticSprites: ${staticSpriteCount}/12`,
     `- interactionVoices: ${interactionVoices.length}/12`,
     `- generatedGlbProps: ${generatedProps.size}/8`,

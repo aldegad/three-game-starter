@@ -37,6 +37,7 @@ export function normalizeSpriteManifest(manifest = {}, fallback = {}) {
     fallback.sheet ||
     "";
 
+  const frameLayout = manifest.frame_layout || manifest.frameLayout || null;
   return {
     id: manifest.characterId || manifest.character_id || fallback.id || "sprite",
     sheet,
@@ -46,6 +47,7 @@ export function normalizeSpriteManifest(manifest = {}, fallback = {}) {
     frameHeight,
     columns: Number(animation.columns || manifest.columns || fallback.columns || 6),
     states,
+    frameLayout,
     degradedStaticFallback: Boolean(manifest.degraded_static_fallback || fallback.degradedStaticFallback),
     hasAtlas: Boolean(sheet && /sprite-sheet-alpha|sprite-sheet|atlas/i.test(sheet) && !manifest.degraded_static_fallback)
   };
@@ -68,8 +70,14 @@ function normalizeStates(rows) {
 
 export function getSpriteFrame(sprite, stateName, elapsedMs) {
   const state = sprite.states[stateName] || sprite.states.idle || DEFAULT_SPRITE_STATES.idle;
-  const frames = Math.max(1, Number(state.frames || 1));
   const fps = Math.max(1, Number(state.fps || 6));
+  const layoutRow = sprite.frameLayout?.rows?.[stateName];
+  if (Array.isArray(layoutRow) && layoutRow.length) {
+    const frameIndex = Math.floor((elapsedMs / 1000) * fps) % layoutRow.length;
+    const f = layoutRow[frameIndex];
+    return { x: f.x, y: f.y, width: f.w, height: f.h, frameIndex, stateName };
+  }
+  const frames = Math.max(1, Number(state.frames || 1));
   const frameIndex = Math.floor((elapsedMs / 1000) * fps) % frames;
   return {
     x: frameIndex * sprite.frameWidth,

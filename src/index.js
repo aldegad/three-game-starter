@@ -562,6 +562,7 @@ function startGame(runtime) {
           <strong></strong>
           <img alt="Threads QR code" />
           <span></span>
+          <a class="tgs-qr-link" target="_blank" rel="noreferrer noopener"></a>
         </section>
       </div>
     </main>
@@ -920,11 +921,22 @@ function tintGeneratedPropMaterial(mesh, id) {
     mesh.material = preserveAuthoredMaterial(mesh.material);
     return;
   }
+  // Tripo `texture:false/pbr:false` GLB 는 NORMAL attribute 도 빠진 채 export 됨
+  // (gltf-transform inspect 로 확인). normal 없으면 PBR lighting 0 → 검정.
+  // SSoT: three.js forum — black-GLB 1순위 원인이 missing vertex normals.
+  // 1) computeVertexNormals 로 NORMAL attribute 생성 (indexed BufferGeometry OK).
+  // 2) 그래도 implementation 차이로 lighting 0 일 수 있어 emissive 로 색 보장.
+  if (mesh.geometry && !mesh.geometry.attributes?.normal && mesh.geometry.computeVertexNormals) {
+    try { mesh.geometry.computeVertexNormals(); } catch {}
+  }
   const material = new THREE.MeshStandardMaterial({
     color: palette.low,
     roughness: 0.86,
     metalness: 0.02,
-    emissive: 0x000000
+    emissive: new THREE.Color(palette.low),
+    emissiveIntensity: 0.55,
+    side: THREE.DoubleSide,
+    flatShading: true
   });
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uLowColor = { value: new THREE.Color(palette.low) };
@@ -950,7 +962,13 @@ function tintGeneratedPropMaterial(mesh, id) {
 function hasAuthoredMaterial(material) {
   if (Array.isArray(material)) return material.some(hasAuthoredMaterial);
   if (!material) return false;
-  return Boolean(material.map || material.normalMap || material.roughnessMap || material.metalnessMap || material.emissiveMap);
+  const hasMap = Boolean(
+    material.map || material.normalMap || material.roughnessMap || material.metalnessMap || material.emissiveMap,
+  );
+  if (!hasMap) return false;
+  const c = material.color;
+  if (c && c.r + c.g + c.b < 0.15) return false;
+  return true;
 }
 
 function preserveAuthoredMaterial(material) {
@@ -1429,13 +1447,24 @@ function updateNearest(runtime) {
   if (!player) return;
   let nearest = null;
   let dist = Infinity;
+  let nearestPriority = null;
+  let priorityDist = Infinity;
   for (const item of runtime.interactables) {
     if (item.object === player.sprite) continue;
     const d = player.sprite.position.distanceTo(item.object.position);
+    const action = runtime.config.interactions?.[item.id];
+    if (action?.qrCode && d < priorityDist) {
+      nearestPriority = item;
+      priorityDist = d;
+    }
     if (d < dist) {
       nearest = item;
       dist = d;
     }
+  }
+  if (nearestPriority) {
+    nearest = nearestPriority;
+    dist = priorityDist;
   }
   runtime.state.nearestId = nearest?.id || null;
   const hint = runtime.root.querySelector(".tgs-hint");
@@ -1515,12 +1544,17 @@ function updateQrOverlay(runtime, action) {
   const img = modal.querySelector("img");
   const title = modal.querySelector("strong");
   const caption = modal.querySelector("span");
+  const link = modal.querySelector("a");
   if (img) {
     img.src = qrCode;
     img.alt = action?.qrAlt || `${action?.label || "link"} QR code`;
   }
   if (title) title.textContent = action?.qrTitle || action?.label || "QR 코드";
   if (caption) caption.textContent = action?.qrCaption || action?.url || "";
+  if (link) {
+    link.href = action?.url || qrCode;
+    link.textContent = action?.label || action?.url || "열기";
+  }
   modal.hidden = false;
   runtime.state.lastInteractionQr = qrCode;
 }

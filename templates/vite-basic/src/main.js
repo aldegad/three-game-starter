@@ -1,6 +1,6 @@
-import { createThreeGame, start } from "@alex-kuma/three-game-starter";
-import { createHermesPreset } from "@alex-kuma/three-game-starter/presets/hermes";
-import "@alex-kuma/three-game-starter/styles.css";
+import { createThreeGame, start } from "@aldegad/three-game-starter";
+import { createHermesPreset } from "@aldegad/three-game-starter/presets/hermes";
+import "@aldegad/three-game-starter/styles.css";
 
 const characters = [
   ["sukuma", "수쿠마", "/assets/static/team/sukuma.png"],

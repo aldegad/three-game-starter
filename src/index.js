@@ -2,6 +2,9 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { Water } from "three/examples/jsm/objects/Water2.js";
 import { createKumaStudioBoot } from "./kuma-studio-boot.js";
+import { createInputManager, INPUT_ACTIONS } from "./input-manager.js";
+import { createSoundManager } from "./sound-manager.js";
+import { createSpriteManager } from "./sprite-manager.js";
 import {
   getSpriteFrame,
   isAtlasSprite,
@@ -10,6 +13,9 @@ import {
 } from "./sprite-runtime.js";
 
 export { createKumaStudioBoot } from "./kuma-studio-boot.js";
+export { createInputManager, INPUT_ACTIONS, DEFAULT_INPUT_BINDINGS, normalizeKeyboardEvent } from "./input-manager.js";
+export { createSoundManager } from "./sound-manager.js";
+export { actorDebug, createSpriteManager } from "./sprite-manager.js";
 export {
   getSpriteFrame,
   isAtlasSprite,
@@ -66,7 +72,9 @@ export function createThreeGame(options = {}) {
     camera: null,
     clock: null,
     water: { surface: null, boats: new Set() },
-    keys: new Set(),
+    input: null,
+    sound: null,
+    spriteManager: null,
     actors: new Map(),
     interactables: [],
     primitiveProps: new Map(),
@@ -76,6 +84,8 @@ export function createThreeGame(options = {}) {
     start,
     destroy
   };
+  runtime.sound = createSoundManager(runtime);
+  runtime.spriteManager = createSpriteManager(runtime);
 
   return runtime;
 }
@@ -88,7 +98,8 @@ export async function start(runtime) {
 
 export function destroy(runtime) {
   if (runtime.frameHandle) cancelAnimationFrame(runtime.frameHandle);
-  stopAllAudio(runtime);
+  runtime.input?.unbind?.();
+  runtime.sound?.stopAll();
   runtime.renderer?.dispose?.();
   runtime.root.innerHTML = "";
 }
@@ -137,7 +148,7 @@ function createInitialState(config) {
     lastInteractionLink: null,
     lastInteractionQr: null,
     lastInteraction: null,
-    input: { keys: [] },
+    input: { keys: [], actions: [], lastAction: null, lastInput: null, lastSource: null, composing: false },
     audio: {
       unlocked: false,
       bgmPlaying: false,
@@ -273,7 +284,7 @@ function showBoot(runtime) {
     },
     debug: state,
     onEnter: async () => {
-      await unlockAudio(runtime);
+      await runtime.sound.unlock();
       showTitle(runtime);
     }
   });
@@ -300,247 +311,13 @@ function showTitle(runtime) {
       </aside>
     </main>
   `;
-  root.querySelector("[data-sound-toggle]").addEventListener("click", () => toggleMute(runtime));
+  root.querySelector("[data-sound-toggle]").addEventListener("click", () => runtime.sound.toggleMute());
   root.querySelector(".tgs-start").addEventListener("click", async () => {
-    await playVoiceover(runtime);
+    await runtime.sound.playVoiceover();
     startGame(runtime);
   });
 }
 
-async function unlockAudio(runtime) {
-  const { config, state } = runtime;
-  const media = state.manifests.media || {};
-  state.audio.unlocked = true;
-  const titleBgmSource = media.titleBgm || config.audio.titleBgm;
-  const clickSource = media.introCatch || config.audio.click;
-  state.audio.titleBgmSource = titleBgmSource || null;
-  runtime.audio.titleBgm ||= makeAudio(titleBgmSource, true, state.muted);
-  runtime.audio.click ||= makeAudio(clickSource, false, state.muted);
-  try {
-    if (runtime.audio.titleBgm) {
-      await runtime.audio.titleBgm.play();
-      state.audio.bgmPlaying = true;
-    }
-  } catch {
-    recordAudioFallback(state, "title-bgm-play-blocked");
-  }
-  try {
-    await runtime.audio.click?.play();
-  } catch {
-    recordAudioFallback(state, "click-se-play-blocked");
-  }
-}
-
-async function playVoiceover(runtime) {
-  const { config, state } = runtime;
-  const media = state.manifests.media || {};
-  const voices = state.manifests.voices || {};
-  const voiceSrc = media.voiceoverJa || voices.title?.file || config.audio.voiceover;
-  runtime.audio.voiceover ||= makeAudio(voiceSrc, { muted: state.muted, volume: 0.72 });
-  try {
-    stopActiveVoice(runtime);
-    runtime.audio.activeVoice = runtime.audio.voiceover;
-    await runtime.audio.voiceover?.play();
-    state.audio.voiceoverPlayed = true;
-    state.audio.lastVoiceLanguage = media.voiceoverLanguage || config.audio.voiceoverLanguage || "ja";
-  } catch {
-    recordAudioFallback(state, "voiceover-play-blocked");
-  }
-}
-
-async function startGameBgm(runtime) {
-  const { config, state } = runtime;
-  const media = state.manifests.media || {};
-  const gameBgmSource = media.gameBgm || media.themeSong || config.audio.gameBgm || config.audio.titleBgm;
-  state.audio.gameBgmSource = gameBgmSource || null;
-  if (!gameBgmSource) return;
-  if (runtime.audio.titleBgm && media.gameBgm) {
-    runtime.audio.titleBgm.pause();
-  }
-  runtime.audio.gameBgm ||= makeAudio(gameBgmSource, true, state.muted);
-  try {
-    await runtime.audio.gameBgm.play();
-    state.audio.bgmPlaying = true;
-  } catch {
-    recordAudioFallback(state, "game-bgm-play-blocked");
-  }
-}
-
-async function playInteractionVoice(runtime, id) {
-  const { state } = runtime;
-  const voices = state.manifests.voices || {};
-  const voice = resolveInteractionVoice(voices, id);
-  const src = voice?.file || voice?.path;
-  state.audio.lastInteractionVoiceId = id;
-  state.audio.lastInteractionVoiceSrc = src || null;
-  state.audio.lastInteractionVoiceError = null;
-  if (!src) {
-    recordAudioFallback(state, `interaction-voice-missing:${id}`);
-    return;
-  }
-  const audio = getInteractionAudio(runtime, id, src);
-  try {
-    stopActiveVoice(runtime);
-    audio.currentTime = 0;
-    runtime.audio.activeVoice = audio;
-    await audio.play();
-    state.audio.interactionVoicePlayed = true;
-    state.audio.lastVoiceLanguage = voice.language || voices.voiceoverLanguage || "ja";
-  } catch (error) {
-    state.audio.lastInteractionVoiceError = `${error?.name || "AudioError"}: ${error?.message || "play failed"}`;
-    recordAudioFallback(state, `interaction-voice-play-blocked:${id}`);
-  }
-}
-
-function resolveInteractionVoice(voices, id) {
-  return (
-    voices.characters?.[id] ||
-    voices[id] ||
-    (Array.isArray(voices.interactionVoices)
-      ? voices.interactionVoices.find((entry) => entry.id === id || entry.characterId === id)
-      : null)
-  );
-}
-
-function getInteractionAudio(runtime, id, src) {
-  const existing = runtime.audio.interactions.get(id);
-  if (existing && existing.src.endsWith(src)) return existing;
-  const audio = makeAudio(src, { muted: runtime.state.muted, volume: 0.78 });
-  runtime.audio.interactions.set(id, audio);
-  return audio;
-}
-
-function stopActiveVoice(runtime) {
-  const active = runtime.audio.activeVoice;
-  if (!active) return;
-  active.pause();
-  active.currentTime = 0;
-  runtime.audio.activeVoice = null;
-}
-
-function stopAllAudio(runtime) {
-  const seen = new Set();
-  for (const audio of Object.values(runtime.audio)) {
-    if (audio instanceof Map) {
-      for (const item of audio.values()) stopAudioElement(item, seen);
-    } else {
-      stopAudioElement(audio, seen);
-    }
-  }
-}
-
-function stopAudioElement(audio, seen) {
-  if (!audio || typeof audio.pause !== "function" || seen.has(audio)) return;
-  seen.add(audio);
-  audio.pause();
-  try {
-    audio.currentTime = 0;
-  } catch {
-    // Some browsers can reject currentTime reset before metadata is ready.
-  }
-}
-
-function makeAudio(src, loopOrOptions, mutedArg) {
-  if (!src) return null;
-  const options = typeof loopOrOptions === "object"
-    ? loopOrOptions
-    : { loop: Boolean(loopOrOptions), muted: Boolean(mutedArg) };
-  const audio = new Audio(src);
-  audio.loop = Boolean(options.loop);
-  audio.preload = "auto";
-  audio.volume = options.volume ?? (audio.loop ? 0.32 : 0.74);
-  audio.muted = Boolean(options.muted);
-  return audio;
-}
-
-function toggleMute(runtime) {
-  const { state } = runtime;
-  state.muted = !state.muted;
-  localStorage.setItem("three-game-starter-muted", state.muted ? "1" : "0");
-  for (const audio of Object.values(runtime.audio)) {
-    if (audio instanceof Map) {
-      for (const item of audio.values()) item.muted = state.muted;
-    } else if (audio) {
-      audio.muted = state.muted;
-    }
-  }
-  const button = runtime.root.querySelector("[data-sound-toggle]");
-  if (button) button.textContent = state.muted ? "소리 끔" : "소리 켬";
-}
-
-function recordAudioFallback(state, reason) {
-  state.audio.usedToneFallback = true;
-  if (!state.audio.failovers.includes(reason)) state.audio.failovers.push(reason);
-}
-
-function updateFootstepSound(runtime, moving) {
-  const { config, state } = runtime;
-  const media = state.manifests.media || {};
-  const src = media.footstep || config.audio.footstep;
-  state.audio.footstepSource = src || null;
-  if (!src) return;
-  runtime.audio.footstep ||= makeAudio(src, { loop: true, muted: state.muted, volume: 0.18 });
-  const audio = runtime.audio.footstep;
-  if (!audio) return;
-  if (moving) {
-    if (!state.audio.footstepPlaying) {
-      audio.play()
-        .then(() => {
-          state.audio.footstepPlaying = true;
-        })
-        .catch(() => recordAudioFallback(state, "footstep-play-blocked"));
-    }
-  } else if (state.audio.footstepPlaying) {
-    audio.pause();
-    audio.currentTime = 0;
-    state.audio.footstepPlaying = false;
-  }
-}
-
-function playJumpSound(runtime) {
-  const { config, state } = runtime;
-  const media = state.manifests.media || {};
-  const src = media.jump || config.audio.jump;
-  state.audio.jumpSource = src || null;
-  if (!src) return;
-  state.audio.jumpPlayRequested = true;
-  const audio = makeAudio(src, { loop: false, muted: state.muted, volume: 0.24 });
-  if (!audio) return;
-  runtime.audio.jump = audio;
-  audio.play()
-    .then(() => {
-      state.audio.jumpPlayed = true;
-    })
-    .catch(() => recordAudioFallback(state, "jump-play-blocked"));
-}
-
-function updateCampfireSound(runtime) {
-  const player = runtime.actors.get("sukuma") || [...runtime.actors.values()][0];
-  if (!player) return;
-  const { config, state } = runtime;
-  const media = state.manifests.media || {};
-  const src = media.campfire || config.audio.campfire;
-  state.audio.campfireSource = src || null;
-  if (!src) return;
-  runtime.audio.campfire ||= makeAudio(src, { loop: true, muted: state.muted, volume: 0.22 });
-  const audio = runtime.audio.campfire;
-  if (!audio) return;
-  const distance = player.sprite.position.distanceTo(CAMPFIRE_POSITION);
-  const inRange = distance <= 3.1;
-  audio.volume = Math.max(0.08, Math.min(0.26, 0.3 - distance * 0.055));
-  if (inRange) {
-    if (!state.audio.campfirePlaying) {
-      audio.play()
-        .then(() => {
-          state.audio.campfirePlaying = true;
-        })
-        .catch(() => recordAudioFallback(state, "campfire-play-blocked"));
-    }
-  } else if (state.audio.campfirePlaying) {
-    audio.pause();
-    state.audio.campfirePlaying = false;
-  }
-}
 
 function startGame(runtime) {
   const { root, state } = runtime;
@@ -567,7 +344,7 @@ function startGame(runtime) {
       </div>
     </main>
   `;
-  root.querySelector("[data-sound-toggle]").addEventListener("click", () => toggleMute(runtime));
+  root.querySelector("[data-sound-toggle]").addEventListener("click", () => runtime.sound.toggleMute());
   for (const close of root.querySelectorAll("[data-qr-close]")) {
     close.addEventListener("click", () => hideQrOverlay(runtime));
   }
@@ -597,7 +374,7 @@ function setupThree(runtime) {
   buildCharacters(runtime);
   bindInput(runtime);
   tick(runtime);
-  startGameBgm(runtime);
+  runtime.sound.startGameBgm();
 }
 
 function buildWorld(runtime) {
@@ -1024,9 +801,7 @@ function buildCharacters(runtime) {
     };
     runtime.actors.set(character.id, actor);
     runtime.interactables.push({ id: character.id, name: actor.name, object: sprite, type: "npc" });
-    state.sprites[character.id] = actorDebug(actor);
-    state.characters.visibleIds.push(character.id);
-    (animated ? state.characters.animatedIds : state.characters.staticIds).push(character.id);
+    runtime.spriteManager.trackActor(actor);
   });
 }
 
@@ -1214,22 +989,15 @@ function drawImageContained(ctx, image, dx, dy, dw, dh, source = null, flipX = f
 }
 
 function bindInput(runtime) {
-  const keydown = (event) => {
-    runtime.keys.add(event.key.toLowerCase());
-    runtime.state.input.keys = [...runtime.keys];
-    if (event.key.toLowerCase() === "f") interact(runtime);
-    if (event.code === "Space") {
-      event.preventDefault();
-      triggerPlayerJump(runtime);
+  runtime.input = createInputManager({
+    state: runtime.state.input,
+    handlers: {
+      [INPUT_ACTIONS.JUMP]: () => triggerPlayerJump(runtime),
+      [INPUT_ACTIONS.INTERACT]: () => interact(runtime),
+      [INPUT_ACTIONS.CANCEL]: () => closeDialogue(runtime)
     }
-    if (event.key === "Escape") closeDialogue(runtime);
-  };
-  const keyup = (event) => {
-    runtime.keys.delete(event.key.toLowerCase());
-    runtime.state.input.keys = [...runtime.keys];
-  };
-  window.addEventListener("keydown", keydown);
-  window.addEventListener("keyup", keyup);
+  });
+  runtime.input.bind(window);
   window.addEventListener("resize", () => {
     runtime.camera.aspect = window.innerWidth / window.innerHeight;
     runtime.camera.updateProjectionMatrix();
@@ -1244,7 +1012,7 @@ function tick(runtime) {
   updateActors(runtime, dt, nowMs);
   updateJumpEffects(runtime, dt);
   updateNearest(runtime);
-  updateCampfireSound(runtime);
+  runtime.sound.updateCampfire(CAMPFIRE_POSITION);
   updateWaterAndBoats(runtime, nowMs / 1000);
   runtime.renderer.render(runtime.scene, runtime.camera);
   runtime.frameHandle = requestAnimationFrame(() => tick(runtime));
@@ -1268,10 +1036,10 @@ function updatePlayer(runtime, dt) {
   const speed = 3.2;
   let dx = 0;
   let dz = 0;
-  if (runtime.keys.has("w") || runtime.keys.has("arrowup")) dz -= 1;
-  if (runtime.keys.has("s") || runtime.keys.has("arrowdown")) dz += 1;
-  if (runtime.keys.has("a") || runtime.keys.has("arrowleft")) dx -= 1;
-  if (runtime.keys.has("d") || runtime.keys.has("arrowright")) dx += 1;
+  if (runtime.input?.isDown(INPUT_ACTIONS.MOVE_UP)) dz -= 1;
+  if (runtime.input?.isDown(INPUT_ACTIONS.MOVE_DOWN)) dz += 1;
+  if (runtime.input?.isDown(INPUT_ACTIONS.MOVE_LEFT)) dx -= 1;
+  if (runtime.input?.isDown(INPUT_ACTIONS.MOVE_RIGHT)) dx += 1;
   const moving = dx || dz;
   if (moving) {
     const length = Math.hypot(dx, dz) || 1;
@@ -1291,7 +1059,7 @@ function updatePlayer(runtime, dt) {
     actor.jumpUntil = 0;
     actor.sprite.position.y = actor.baseY;
   }
-  updateFootstepSound(runtime, Boolean(moving));
+  runtime.sound.updateFootstep(Boolean(moving));
   runtime.state.player.x = actor.sprite.position.x;
   runtime.state.player.z = actor.sprite.position.z;
   runtime.state.player.y = actor.sprite.position.y;
@@ -1309,7 +1077,7 @@ function triggerPlayerJump(runtime) {
   actor.state = "jump";
   runtime.state.player.jumpCount += 1;
   spawnJumpEffect(runtime, actor.sprite.position);
-  playJumpSound(runtime);
+  runtime.sound.playJump();
 }
 
 function spawnJumpEffect(runtime, position) {
@@ -1356,7 +1124,7 @@ function updateActors(runtime, dt, nowMs) {
     const maxFrame = actor.state === "run" ? 6 : 4;
     actor.frameIndex = Math.floor(actor.frameTick / 10) % maxFrame;
     actor.billboard?.draw?.(actor.state, performance.now(), actor.facingX < 0);
-    runtime.state.sprites[actor.id] = actorDebug(actor);
+    runtime.spriteManager.syncActor(actor);
   }
 }
 
@@ -1494,7 +1262,7 @@ function interact(runtime) {
     actor.behavior = "talk";
     actor.talkUntil = performance.now() + 2800;
   }
-  playInteractionVoice(runtime, nearest.id);
+  runtime.sound.playInteractionVoice(nearest.id);
   const box = runtime.root.querySelector(".tgs-dialogue");
   if (box) {
     box.hidden = false;
@@ -1582,23 +1350,6 @@ function resolveDialogue(runtime, item, action = null) {
   return { name: item.name, text: "dispatch가 연결되면 나는 바로 대화할 수 있어.", source };
 }
 
-function actorDebug(actor) {
-  return {
-    state: actor.state,
-    frameIndex: actor.frameIndex,
-    frameTick: actor.frameTick,
-    facingX: actor.facingX,
-    flipX: actor.facingX < 0,
-    behavior: actor.behavior,
-    talkUntil: actor.talkUntil,
-    x: actor.sprite.position.x,
-    z: actor.sprite.position.z,
-    degradedStatic: !actor.animated,
-    animated: actor.animated,
-    source: actor.billboard?.source || "",
-    frame: actor.billboard?.lastFrame || null
-  };
-}
 
 function resolveRuntimeAssetUrl(value, base = "") {
   if (!value) return "";

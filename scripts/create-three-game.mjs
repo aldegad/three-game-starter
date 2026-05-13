@@ -25,6 +25,7 @@ function copyDir(src, dest) {
 function rewriteLocalPackage(dest) {
   const packageFile = path.join(dest, "package.json");
   const pkg = JSON.parse(fs.readFileSync(packageFile, "utf8"));
-  pkg.dependencies["@alex-kuma/three-game-starter"] = `file:${root}`;
+  delete pkg.dependencies["@alex-kuma/three-game-starter"];
+  pkg.dependencies["@aldegad/three-game-starter"] = `file:${root}`;
   fs.writeFileSync(packageFile, `${JSON.stringify(pkg, null, 2)}\n`);
 }

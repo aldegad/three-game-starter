@@ -1,9 +1,13 @@
 {
-  "name": "@alex-kuma/three-game-starter",
+  "name": "@aldegad/three-game-starter",
   "version": "0.1.0",
-  "private": true,
+  "private": false,
   "type": "module",
   "description": "Reusable Three.js starter runtime for fast Kuma dispatch demos.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aldegad/three-game-starter.git"
+  },
   "exports": {
     ".": "./src/index.js",
     "./kuma-studio-boot": "./src/kuma-studio-boot.js",

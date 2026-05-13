@@ -10,8 +10,11 @@
   },
   "exports": {
     ".": "./src/index.js",
+    "./camera-manager": "./src/camera-manager.js",
     "./kuma-studio-boot": "./src/kuma-studio-boot.js",
+    "./physics-manager": "./src/physics-manager.js",
     "./sprite-runtime": "./src/sprite-runtime.js",
+    "./terrain-manager": "./src/terrain-manager.js",
     "./styles.css": "./src/styles.css",
     "./presets/hermes": "./presets/hermes.js"
   },

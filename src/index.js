@@ -2,9 +2,12 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { Water } from "three/examples/jsm/objects/Water2.js";
 import { createKumaStudioBoot } from "./kuma-studio-boot.js";
+import { createCameraManager } from "./camera-manager.js";
 import { createInputManager, INPUT_ACTIONS } from "./input-manager.js";
+import { createPhysicsManager } from "./physics-manager.js";
 import { createSoundManager } from "./sound-manager.js";
 import { createSpriteManager } from "./sprite-manager.js";
+import { createTerrainManager } from "./terrain-manager.js";
 import {
   getSpriteFrame,
   isAtlasSprite,
@@ -13,9 +16,12 @@ import {
 } from "./sprite-runtime.js";
 
 export { createKumaStudioBoot } from "./kuma-studio-boot.js";
+export { createCameraManager } from "./camera-manager.js";
 export { createInputManager, INPUT_ACTIONS, DEFAULT_INPUT_BINDINGS, normalizeKeyboardEvent } from "./input-manager.js";
+export { createPhysicsManager } from "./physics-manager.js";
 export { createSoundManager } from "./sound-manager.js";
 export { actorDebug, createSpriteManager } from "./sprite-manager.js";
+export { createTerrainManager } from "./terrain-manager.js";
 export {
   getSpriteFrame,
   isAtlasSprite,
@@ -70,6 +76,9 @@ export function createThreeGame(options = {}) {
     renderer: null,
     scene: null,
     camera: null,
+    cameraManager: null,
+    terrainManager: null,
+    physicsManager: null,
     clock: null,
     water: { surface: null, boats: new Set() },
     input: null,
@@ -86,6 +95,9 @@ export function createThreeGame(options = {}) {
   };
   runtime.sound = createSoundManager(runtime);
   runtime.spriteManager = createSpriteManager(runtime);
+  runtime.cameraManager = createCameraManager(runtime, config.camera);
+  runtime.terrainManager = createTerrainManager(runtime, config.terrain);
+  runtime.physicsManager = createPhysicsManager(runtime, config.physics);
 
   return runtime;
 }
@@ -124,6 +136,9 @@ function normalizeConfig(options) {
     manifests: options.manifests || {},
     assetBase: options.assetBase || "",
     props: options.props || ["tree", "house", "grass", "flower", "boat", "dock", "log", "campfire"],
+    camera: options.camera || {},
+    terrain: options.terrain || {},
+    physics: options.physics || {},
     colors: {
       land: options.colors?.land || 0xf6a2ca,
       water: options.colors?.water || 0x38bdf8,
@@ -138,6 +153,7 @@ function createInitialState(config) {
     phase: "boot",
     muted: localStorage.getItem("three-game-starter-muted") === "1",
     player: { x: 0, z: 0, y: 0, jumping: false, jumpCount: 0, jumpEffectCount: 0 },
+    camera: { target: null, x: 0, y: 0, z: 0, lookX: 0, lookY: 0, lookZ: 0 },
     nearestId: null,
     dialogueOpen: false,
     dialogueTargetId: null,
@@ -178,6 +194,7 @@ function createInitialState(config) {
       generatedProps: [],
       primitiveFailovers: [...config.props],
       waterSurface: "none",
+      terrain: null,
       treeInstances: 0,
       flowerInstances: 0,
       boatMotionCount: 0
@@ -318,7 +335,6 @@ function showTitle(runtime) {
   });
 }
 
-
 function startGame(runtime) {
   const { root, state } = runtime;
   state.phase = "game";
@@ -356,9 +372,9 @@ function setupThree(runtime) {
   const container = runtime.root.querySelector(".tgs-canvas");
   runtime.scene = new THREE.Scene();
   runtime.scene.background = new THREE.Color(0x8dd8f8);
+  runtime.scene.fog = new THREE.Fog(0x8dd8f8, 22, 54);
   runtime.camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 100);
-  runtime.camera.position.set(8, 8, 9);
-  runtime.camera.lookAt(0, 0, 0);
+  runtime.cameraManager.syncImmediate();
   runtime.renderer = new THREE.WebGLRenderer({ antialias: true });
   runtime.renderer.setSize(window.innerWidth, window.innerHeight);
   runtime.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -372,36 +388,24 @@ function setupThree(runtime) {
 
   buildWorld(runtime);
   buildCharacters(runtime);
+  runtime.cameraManager.setTarget(getPlayerActor(runtime)?.sprite);
+  runtime.cameraManager.syncImmediate();
   bindInput(runtime);
   tick(runtime);
   runtime.sound.startGameBgm();
 }
 
 function buildWorld(runtime) {
-  const { config, scene } = runtime;
-  buildCubeTileMap(scene, config);
+  runtime.terrainManager.render(runtime.scene, runtime.config);
   buildWaterSurface(runtime);
   addPrimitiveProps(runtime);
   loadGeneratedProps(runtime);
 }
 
-function buildCubeTileMap(scene, config) {
-  const landMaterial = new THREE.MeshStandardMaterial({ color: config.colors.land, roughness: 0.78 });
-  const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.14 });
-  const tileGeometry = new THREE.BoxGeometry(1, 1, 1);
-  const edgeGeometry = new THREE.EdgesGeometry(tileGeometry);
-
-  for (let x = -6; x <= 6; x += 1) {
-    for (let z = -4; z <= 4; z += 1) {
-      addTile(scene, tileGeometry, edgeGeometry, landMaterial, edgeMaterial, x, z, 0);
-    }
-  }
-}
-
 function buildWaterSurface(runtime) {
   const normalMap0 = createWaterNormalTexture(0);
   const normalMap1 = createWaterNormalTexture(17);
-  const water = new Water(new THREE.PlaneGeometry(30, 22, 1, 1), {
+  const water = new Water(new THREE.PlaneGeometry(500, 500, 1, 1), {
     color: 0x67d8ff,
     textureWidth: 512,
     textureHeight: 512,
@@ -413,8 +417,25 @@ function buildWaterSurface(runtime) {
     normalMap1
   });
   water.rotation.x = -Math.PI / 2;
-  water.position.y = -0.18;
+  water.position.y = -0.5;
   water.userData.waterSurface = "three-water2";
+  const renderWaterPass = water.onBeforeRender.bind(water);
+  water.onBeforeRender = (renderer, scene, camera, geometry, material, group) => {
+    const hidden = [];
+    scene.traverse((object) => {
+      if (object.userData?.excludeFromWaterPass && object.visible) {
+        object.visible = false;
+        hidden.push(object);
+      }
+    });
+    try {
+      renderWaterPass(renderer, scene, camera, geometry, material, group);
+    } finally {
+      hidden.forEach((object) => {
+        object.visible = true;
+      });
+    }
+  };
   runtime.scene.add(water);
   runtime.water.surface = water;
   runtime.state.world.waterSurface = "three-water2";
@@ -444,39 +465,39 @@ function createWaterNormalTexture(seed = 0) {
   return texture;
 }
 
-function addTile(scene, geometry, edgeGeometry, material, edgeMaterial, x, z, topY) {
-  const tile = new THREE.Mesh(geometry, material);
-  tile.position.set(x, topY - 0.5, z);
-  scene.add(tile);
-  const edges = new THREE.LineSegments(edgeGeometry, edgeMaterial);
-  edges.position.copy(tile.position);
-  scene.add(edges);
-}
-
 function addPrimitiveProps(runtime) {
   const placements = [
-    ["tree", -4.7, -2.6],
-    ["tree", 4.6, 2.6],
-    ["tree", -0.8, 3.8],
-    ["tree", 5.2, -1.2],
-    ["tree", -5.6, -0.9],
-    ["house", -4.0, 1.5],
-    ["boat", 4.6, -4.9],
-    ["dock", 1.8, -4.2],
+    ["tree", -10.2, -6.2],
+    ["tree", 9.4, 6.4],
+    ["tree", -2.2, 8.4],
+    ["tree", 11.2, -2.6],
+    ["tree", -11.4, 0.8],
+    ["tree", 2.6, -8.2],
+    ["tree", 7.4, 0.2],
+    ["tree", -7.8, 6.2],
+    ["house", -8.0, 3.5],
+    ["boat", 11.0, -8.2],
+    ["dock", 8.6, -7.4],
     ["campfire", 0, 0],
-    ["flower", -5.4, 3.0],
-    ["flower", -3.4, 3.6],
-    ["flower", -1.7, 3.2],
-    ["flower", 1.7, 3.4],
-    ["flower", 3.5, 2.8],
-    ["flower", 5.1, 1.6],
-    ["flower", -5.2, -1.4],
-    ["flower", 5.2, -1.2],
-    ["grass", 1.6, 2.2]
+    ["flower", -12.0, 2.8],
+    ["flower", -9.2, 5.4],
+    ["flower", -5.4, 7.2],
+    ["flower", -2.4, 6.6],
+    ["flower", 2.5, 7.2],
+    ["flower", 6.4, 5.6],
+    ["flower", 10.8, 2.4],
+    ["flower", -10.8, -3.4],
+    ["flower", -6.2, -6.4],
+    ["flower", 5.4, -6.8],
+    ["flower", 11.0, -2.2],
+    ["grass", 3.2, 4.2],
+    ["grass", -3.6, -4.6],
+    ["grass", 8.4, 4.0]
   ];
   for (const [id, x, z] of placements) {
     const mesh = makePropMesh(id);
-    mesh.position.set(x, 0.08, z);
+    const baseY = id === "boat" ? -0.42 : terrainTopYAt(runtime, x, z) + 0.08;
+    mesh.position.set(x, baseY, z);
     mesh.userData.propId = id;
     runtime.scene.add(mesh);
     registerPrimitiveProp(runtime, id, mesh);
@@ -503,7 +524,7 @@ function loadGeneratedProps(runtime) {
       url,
       (gltf) => {
         removePrimitiveProps(runtime, asset.assetName);
-        for (const [index, placement] of propPlacements(asset.assetName).entries()) {
+        for (const [index, placement] of propPlacements(runtime, asset.assetName).entries()) {
           const mesh = index === 0 ? gltf.scene : gltf.scene.clone(true);
           mesh.traverse((child) => {
             if (child.isMesh) {
@@ -591,40 +612,42 @@ function collectPropAssets(manifests) {
   return assets.filter((asset) => asset.assetName && asset.model && GENERATED_PROP_IDS.has(asset.assetName));
 }
 
-function propPlacement(id) {
-  return propPlacements(id)[0];
-}
-
-function propPlacements(id) {
+function propPlacements(runtime, id) {
   const placements = {
-    tree: { x: -4.7, z: -2.6, y: 0, height: 1.85, footprint: 1.45 },
-    house: { x: -4.0, z: 1.5, y: 0, height: 1.75, footprint: 1.9 },
-    boat: { x: 4.6, z: -5.0, y: -0.08, height: 0.7, footprint: 1.65, rotationY: -0.25 },
-    dock: { x: 2.2, z: -4.4, y: 0, height: 0.45, footprint: 1.8, rotationY: Math.PI / 2 },
-    log: { x: -1.2, z: -3.0, y: 0, height: 0.45, footprint: 1.1 },
-    flower: { x: -5.4, z: 3.0, y: 0, height: 0.55, footprint: 0.55 },
-    grass: { x: 1.6, z: 2.2, y: 0, height: 0.36, footprint: 0.5 },
-    campfire: { x: 0, z: 0, y: 0, height: 0.9 }
+    tree: { x: -10.2, z: -6.2, y: terrainTopYAt(runtime, -10.2, -6.2), height: 1.85, footprint: 1.45 },
+    house: { x: -8.0, z: 3.5, y: terrainTopYAt(runtime, -8.0, 3.5), height: 1.75, footprint: 1.9 },
+    boat: { x: 11.0, z: -8.2, y: -0.42, height: 0.7, footprint: 1.65, rotationY: -0.25 },
+    dock: { x: 8.6, z: -7.4, y: terrainTopYAt(runtime, 8.6, -7.4), height: 0.45, footprint: 1.8, rotationY: Math.PI / 2 },
+    log: { x: -2.4, z: -6.0, y: terrainTopYAt(runtime, -2.4, -6.0), height: 0.45, footprint: 1.1 },
+    flower: { x: -12.0, z: 2.8, y: terrainTopYAt(runtime, -12.0, 2.8), height: 0.55, footprint: 0.55 },
+    grass: { x: 3.2, z: 4.2, y: terrainTopYAt(runtime, 3.2, 4.2), height: 0.36, footprint: 0.5 },
+    campfire: { x: 0, z: 0, y: terrainTopYAt(runtime, 0, 0), height: 0.9 }
   };
   if (id === "tree") {
     return [
       placements.tree,
-      { ...placements.tree, x: 4.6, z: 2.6, rotationY: 0.5 },
-      { ...placements.tree, x: -0.8, z: 3.8, height: 1.9, rotationY: -0.35 },
-      { ...placements.tree, x: 5.2, z: -1.2, height: 1.7, rotationY: 1.1 },
-      { ...placements.tree, x: -5.6, z: -0.9, height: 1.8, rotationY: -1.0 }
+      { ...placements.tree, x: 9.4, z: 6.4, y: terrainTopYAt(runtime, 9.4, 6.4), rotationY: 0.5 },
+      { ...placements.tree, x: -2.2, z: 8.4, y: terrainTopYAt(runtime, -2.2, 8.4), height: 1.9, rotationY: -0.35 },
+      { ...placements.tree, x: 11.2, z: -2.6, y: terrainTopYAt(runtime, 11.2, -2.6), height: 1.7, rotationY: 1.1 },
+      { ...placements.tree, x: -11.4, z: 0.8, y: terrainTopYAt(runtime, -11.4, 0.8), height: 1.8, rotationY: -1.0 },
+      { ...placements.tree, x: 2.6, z: -8.2, y: terrainTopYAt(runtime, 2.6, -8.2), height: 1.75, rotationY: 0.2 },
+      { ...placements.tree, x: 7.4, z: 0.2, y: terrainTopYAt(runtime, 7.4, 0.2), height: 1.7, rotationY: -0.8 },
+      { ...placements.tree, x: -7.8, z: 6.2, y: terrainTopYAt(runtime, -7.8, 6.2), height: 1.85, rotationY: 0.9 }
     ];
   }
   if (id === "flower") {
     return [
       placements.flower,
-      { ...placements.flower, x: -3.4, z: 3.6 },
-      { ...placements.flower, x: -1.7, z: 3.2 },
-      { ...placements.flower, x: 1.7, z: 3.4 },
-      { ...placements.flower, x: 3.5, z: 2.8 },
-      { ...placements.flower, x: 5.1, z: 1.6 },
-      { ...placements.flower, x: -5.2, z: -1.4 },
-      { ...placements.flower, x: 5.2, z: -1.2 }
+      { ...placements.flower, x: -9.2, z: 5.4, y: terrainTopYAt(runtime, -9.2, 5.4) },
+      { ...placements.flower, x: -5.4, z: 7.2, y: terrainTopYAt(runtime, -5.4, 7.2) },
+      { ...placements.flower, x: -2.4, z: 6.6, y: terrainTopYAt(runtime, -2.4, 6.6) },
+      { ...placements.flower, x: 2.5, z: 7.2, y: terrainTopYAt(runtime, 2.5, 7.2) },
+      { ...placements.flower, x: 6.4, z: 5.6, y: terrainTopYAt(runtime, 6.4, 5.6) },
+      { ...placements.flower, x: 10.8, z: 2.4, y: terrainTopYAt(runtime, 10.8, 2.4) },
+      { ...placements.flower, x: -10.8, z: -3.4, y: terrainTopYAt(runtime, -10.8, -3.4) },
+      { ...placements.flower, x: -6.2, z: -6.4, y: terrainTopYAt(runtime, -6.2, -6.4) },
+      { ...placements.flower, x: 5.4, z: -6.8, y: terrainTopYAt(runtime, 5.4, -6.8) },
+      { ...placements.flower, x: 11.0, z: -2.2, y: terrainTopYAt(runtime, 11.0, -2.2) }
     ];
   }
   return [placements[id] || { x: 0, z: 0, y: 0, height: 0.8 }];
@@ -769,11 +792,19 @@ function buildCharacters(runtime) {
     const animated = isAtlasSprite(spriteInfo);
     const billboard = makeBillboardTexture(animated ? atlasUrl : baseUrl, character.name || character.id, spriteInfo);
     const texture = billboard.texture;
-    const material = new THREE.SpriteMaterial({ map: texture, transparent: true });
+    const material = new THREE.SpriteMaterial({
+      map: texture,
+      alphaTest: 0.1
+    });
     const sprite = new THREE.Sprite(material);
+    sprite.userData.excludeFromWaterPass = true;
     const angle = (index / chars.length) * Math.PI * 2;
-    sprite.position.set(Math.cos(angle) * 4.2, 1.05, Math.sin(angle) * 2.8);
+    const x = Math.cos(angle) * 8.2;
+    const z = Math.sin(angle) * 5.4;
+    const groundOffset = 1.05;
+    sprite.position.set(x, terrainTopYAt(runtime, x, z) + groundOffset, z);
     sprite.scale.set(1.25, 1.25, 1);
+    sprite.userData.actorId = character.id;
     scene.add(sprite);
     const startsWalking = index === 2;
     const now = performance.now();
@@ -791,12 +822,13 @@ function buildCharacters(runtime) {
       baseX: sprite.position.x,
       baseZ: sprite.position.z,
       baseY: sprite.position.y,
+      groundOffset,
       behavior: startsWalking ? "run" : "idle",
       behaviorUntil: startsWalking ? now + 1800 : 0,
       nextBehaviorAt: startsWalking ? now + 2200 : now + 600 + index * 160,
       talkUntil: 0,
-      targetX: startsWalking ? sprite.position.x + 0.9 : sprite.position.x,
-      targetZ: startsWalking ? sprite.position.z - 0.35 : sprite.position.z,
+      targetX: startsWalking ? sprite.position.x + 1.4 : sprite.position.x,
+      targetZ: startsWalking ? sprite.position.z - 0.55 : sprite.position.z,
       wanderPhase: index * 0.53
     };
     runtime.actors.set(character.id, actor);
@@ -812,6 +844,9 @@ function makeBillboardTexture(src, label, spriteInfo) {
   const ctx = canvas.getContext("2d");
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
   const state = {
     texture,
     ctx,
@@ -999,9 +1034,7 @@ function bindInput(runtime) {
   });
   runtime.input.bind(window);
   window.addEventListener("resize", () => {
-    runtime.camera.aspect = window.innerWidth / window.innerHeight;
-    runtime.camera.updateProjectionMatrix();
-    runtime.renderer.setSize(window.innerWidth, window.innerHeight);
+    runtime.cameraManager.resize();
   });
 }
 
@@ -1014,6 +1047,7 @@ function tick(runtime) {
   updateNearest(runtime);
   runtime.sound.updateCampfire(CAMPFIRE_POSITION);
   updateWaterAndBoats(runtime, nowMs / 1000);
+  runtime.cameraManager.update(dt);
   runtime.renderer.render(runtime.scene, runtime.camera);
   runtime.frameHandle = requestAnimationFrame(() => tick(runtime));
 }
@@ -1029,24 +1063,27 @@ function updateWaterAndBoats(runtime, time) {
   }
 }
 
+function getPlayerActor(runtime) {
+  return runtime.actors.get("sukuma") || [...runtime.actors.values()][0] || null;
+}
+
+function terrainTopYAt(runtime, x, z) {
+  return runtime.terrainManager?.topYAt(x, z) || 0;
+}
+
 function updatePlayer(runtime, dt) {
-  const actor = runtime.actors.get("sukuma") || [...runtime.actors.values()][0];
+  const actor = getPlayerActor(runtime);
   if (!actor) return;
   const now = performance.now();
   const speed = 3.2;
-  let dx = 0;
-  let dz = 0;
-  if (runtime.input?.isDown(INPUT_ACTIONS.MOVE_UP)) dz -= 1;
-  if (runtime.input?.isDown(INPUT_ACTIONS.MOVE_DOWN)) dz += 1;
-  if (runtime.input?.isDown(INPUT_ACTIONS.MOVE_LEFT)) dx -= 1;
-  if (runtime.input?.isDown(INPUT_ACTIONS.MOVE_RIGHT)) dx += 1;
+  const { dx, dz } = cardinalMovementFromInput(runtime.input);
   const moving = dx || dz;
   if (moving) {
-    const length = Math.hypot(dx, dz) || 1;
-    actor.sprite.position.x += (dx / length) * speed * dt;
-    actor.sprite.position.z += (dz / length) * speed * dt;
+    const nextX = actor.sprite.position.x + dx * speed * dt;
+    const nextZ = actor.sprite.position.z + dz * speed * dt;
+    const moved = runtime.physicsManager.moveActor(actor, nextX, nextZ);
     if (Math.abs(dx) > 0.01) actor.facingX = dx < 0 ? -1 : 1;
-    actor.state = "run";
+    actor.state = moved ? "run" : "idle";
   } else {
     actor.state = "idle";
   }
@@ -1066,9 +1103,20 @@ function updatePlayer(runtime, dt) {
   runtime.state.player.jumping = Boolean(jumping);
 }
 
+function cardinalMovementFromInput(input) {
+  const actions = input?.getActions?.() || [];
+  for (let i = actions.length - 1; i >= 0; i -= 1) {
+    if (actions[i] === INPUT_ACTIONS.MOVE_UP) return { dx: 0, dz: -1 };
+    if (actions[i] === INPUT_ACTIONS.MOVE_DOWN) return { dx: 0, dz: 1 };
+    if (actions[i] === INPUT_ACTIONS.MOVE_LEFT) return { dx: -1, dz: 0 };
+    if (actions[i] === INPUT_ACTIONS.MOVE_RIGHT) return { dx: 1, dz: 0 };
+  }
+  return { dx: 0, dz: 0 };
+}
+
 function triggerPlayerJump(runtime) {
   if (runtime.state.phase !== "game") return;
-  const actor = runtime.actors.get("sukuma") || [...runtime.actors.values()][0];
+  const actor = getPlayerActor(runtime);
   if (!actor) return;
   const now = performance.now();
   if (actor.jumpUntil && now < actor.jumpUntil - 160) return;
@@ -1118,7 +1166,7 @@ function updateActors(runtime, dt, nowMs) {
   const time = nowMs / 1000;
   for (const actor of runtime.actors.values()) {
     if (actor.id !== "sukuma") {
-      updateNpcBehavior(actor, dt, nowMs, time);
+      updateNpcBehavior(runtime, actor, dt, nowMs, time);
     }
     actor.frameTick += 1;
     const maxFrame = actor.state === "run" ? 6 : 4;
@@ -1128,7 +1176,7 @@ function updateActors(runtime, dt, nowMs) {
   }
 }
 
-function updateNpcBehavior(actor, dt, nowMs, time) {
+function updateNpcBehavior(runtime, actor, dt, nowMs, time) {
   if (actor.talkUntil && nowMs < actor.talkUntil) {
     actor.state = "talk";
     actor.sprite.position.y = actor.baseY;
@@ -1154,11 +1202,13 @@ function updateNpcBehavior(actor, dt, nowMs, time) {
       actor.state = "idle";
     } else {
       const speed = 0.75;
-      actor.sprite.position.x += (dx / distance) * speed * dt;
-      actor.sprite.position.z += (dz / distance) * speed * dt;
+      const nextX = actor.sprite.position.x + (dx / distance) * speed * dt;
+      const nextZ = actor.sprite.position.z + (dz / distance) * speed * dt;
+      const moved = runtime.physicsManager.moveActor(actor, nextX, nextZ);
       const deltaX = actor.sprite.position.x - previousX;
       if (Math.abs(deltaX) > 0.002) actor.facingX = deltaX < 0 ? -1 : 1;
-      actor.state = "run";
+      actor.state = moved ? "run" : "idle";
+      if (!moved) actor.behaviorUntil = 0;
     }
     actor.sprite.position.y = actor.baseY;
     return;
@@ -1211,7 +1261,7 @@ function seededUnit(id, salt) {
 }
 
 function updateNearest(runtime) {
-  const player = runtime.actors.get("sukuma") || [...runtime.actors.values()][0];
+  const player = getPlayerActor(runtime);
   if (!player) return;
   let nearest = null;
   let dist = Infinity;
@@ -1349,7 +1399,6 @@ function resolveDialogue(runtime, item, action = null) {
   if (item.type === "prop") return { name: item.name, text: `${item.name}도 generated asset과 runtime failover를 분리해서 보고합니다.`, source };
   return { name: item.name, text: "dispatch가 연결되면 나는 바로 대화할 수 있어.", source };
 }
-
 
 function resolveRuntimeAssetUrl(value, base = "") {
   if (!value) return "";
